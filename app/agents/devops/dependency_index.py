@@ -3,7 +3,11 @@
 import asyncio
 import json
 import logging
+import os
+import tempfile
 from collections.abc import Mapping
+from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -13,6 +17,7 @@ from app.config import CodebaseConfig
 logger = logging.getLogger(__name__)
 
 _SCAN_TIMEOUT_SECONDS = 120
+_DEFAULT_INDEX_PATH = "logs/dependency_index.json"
 
 _SYSTEM_PROMPT = """你是代码依赖关系分析器。只读取当前仓库的源码，识别当前仓库作为调用方
 调用其他已配置仓库所暴露接口、SDK、消息主题或共享模块的明确证据。
@@ -56,9 +61,7 @@ class DependencyRelation(BaseModel):
     evidence: tuple[str, ...] = Field(min_length=1)
     confidence: float = Field(ge=0, le=1)
 
-    @field_validator(
-        "consumer_alias", "provider_alias", "interface_name", "protocol_or_usage", "summary"
-    )
+    @field_validator("consumer_alias", "provider_alias", "interface_name", "protocol_or_usage", "summary")
     @classmethod
     def require_text(cls, value: str) -> str:
         value = value.strip()
@@ -79,21 +82,39 @@ class DependencyScanResult(BaseModel):
     relations: list[DependencyRelation]
 
 
-class DependencyIndex:
-    """Build and query process-local dependency relationships.
+class DependencyIndexSnapshot(BaseModel):
+    """The on-disk format for a dependency index."""
 
-    The index is intentionally rebuilt at startup. It is not a source of truth and
-    must be treated as a lead that requires validation against a failing build.
+    schema_version: Literal[1] = 1
+    aliases: tuple[str, ...]
+    relations: list[DependencyRelation]
+
+
+class DependencyIndex:
+    """Load and query persisted, AI-discovered dependency relationships.
+
+    The JSON file is the startup cache. It is regenerated only when missing,
+    invalid, or configured repositories change. Its contents are leads, not a
+    source of truth, and must be validated against a failing build.
     """
 
     def __init__(
-        self, sub_agent: BaseSubAgent | None = None, *, scan_timeout: float = _SCAN_TIMEOUT_SECONDS
+        self,
+        sub_agent: BaseSubAgent | None = None,
+        *,
+        path: Path | str | None = None,
+        scan_timeout: float = _SCAN_TIMEOUT_SECONDS,
     ) -> None:
         if scan_timeout <= 0:
             raise ValueError("scan_timeout must be positive")
         self._sub_agent = sub_agent
+        self._path = Path(path) if path is not None else None
         self._scan_timeout = scan_timeout
         self._relations: dict[tuple[object, ...], DependencyRelation] = {}
+
+    @property
+    def path(self) -> Path:
+        return self._path or Path(os.getenv("DEPENDENCY_INDEX_PATH", _DEFAULT_INDEX_PATH))
 
     def relations_for(self, alias: str) -> list[DependencyRelation]:
         """Return direct incoming and outgoing relationships for one codebase."""
@@ -106,18 +127,84 @@ class DependencyIndex:
     def clear(self) -> None:
         self._relations.clear()
 
-    async def rebuild(self, configs: Mapping[str, CodebaseConfig]) -> None:
+    def load(self, configs: Mapping[str, CodebaseConfig]) -> bool:
+        """Load a compatible on-disk index into memory without invoking an AI agent."""
+        self.clear()
+        try:
+            content = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return False
+        except OSError:
+            logger.exception("读取代码依赖索引失败: path=%s", self.path)
+            return False
+
+        try:
+            snapshot = DependencyIndexSnapshot.model_validate_json(content)
+        except ValidationError:
+            logger.warning("忽略格式无效的代码依赖索引: path=%s", self.path)
+            return False
+
+        aliases = set(configs)
+        if set(snapshot.aliases) != aliases or len(snapshot.aliases) != len(aliases):
+            logger.info("代码库配置已变更，将重建代码依赖索引: path=%s", self.path)
+            return False
+
+        for relation in snapshot.relations:
+            self._store_valid_relations([relation], relation.consumer_alias, aliases)
+        logger.info("已加载代码依赖索引: path=%s", self.path)
+        return True
+
+    def save(self, configs: Mapping[str, CodebaseConfig]) -> None:
+        """Atomically write the current table so the next process can reuse it."""
+        snapshot = DependencyIndexSnapshot(
+            aliases=tuple(sorted(configs)),
+            relations=list(self._relations.values()),
+        )
+        path = self.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as file:
+                temporary_path = Path(file.name)
+                file.write(snapshot.model_dump_json(indent=2))
+                file.write("\n")
+            temporary_path.replace(path)
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
+
+    async def load_or_rebuild(self, configs: Mapping[str, CodebaseConfig]) -> bool:
+        """Load the JSON cache or scan and save it when no compatible cache exists.
+
+        Returns whether a fresh scan completed and was persisted.
+        """
+        if self.load(configs):
+            return False
+        if not await self.rebuild(configs):
+            logger.warning("代码依赖扫描未完成，未写入索引文件: path=%s", self.path)
+            return False
+        self.save(configs)
+        return True
+
+    async def rebuild(self, configs: Mapping[str, CodebaseConfig]) -> bool:
         """Replace the table by scanning every configured repository once."""
         self.clear()
         if not configs:
-            return
+            return True
 
         agent = self._sub_agent or SubAgentFactory.get_sub_agent()
         candidate_catalog = [
-            {"alias": config.alias, "description": config.semantics_hit_rule}
-            for config in configs.values()
+            {"alias": config.alias, "description": config.semantics_hit_rule} for config in configs.values()
         ]
         known_aliases = set(configs)
+        completed_scans = 0
         for alias, config in configs.items():
             try:
                 response = await asyncio.wait_for(
@@ -144,6 +231,8 @@ class DependencyIndex:
                 logger.warning("忽略格式无效的代码依赖扫描结果: alias=%s", alias)
                 continue
             self._store_valid_relations(result.relations, alias, known_aliases)
+            completed_scans += 1
+        return completed_scans == len(configs)
 
     def _store_valid_relations(
         self,

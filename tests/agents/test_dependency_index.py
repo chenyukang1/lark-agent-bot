@@ -1,5 +1,7 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -77,6 +79,40 @@ class DependencyIndexTest(unittest.IsolatedAsyncioTestCase):
         await self.index.rebuild(self.configs)
 
         self.assertEqual(self.index.relations_for("consumer"), [])
+
+    async def test_load_or_rebuild_persists_then_reuses_compatible_index(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dependencies.json"
+            result = json.dumps({"relations": [relation()]})
+            self.sub_agent.run.side_effect = [result, json.dumps({"relations": []})]
+            first_index = DependencyIndex(self.sub_agent, path=path)
+
+            self.assertTrue(await first_index.load_or_rebuild(self.configs))
+            self.assertTrue(path.is_file())
+            self.assertEqual(json.loads(path.read_text())["schema_version"], 1)
+
+            second_agent = SimpleNamespace(run=AsyncMock())
+            second_index = DependencyIndex(second_agent, path=path)
+            self.assertFalse(await second_index.load_or_rebuild(self.configs))
+            second_agent.run.assert_not_awaited()
+            self.assertEqual(len(second_index.relations_for("provider")), 1)
+
+    async def test_invalid_or_stale_file_is_rebuilt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dependencies.json"
+            path.write_text("not json")
+            self.sub_agent.run.side_effect = [
+                json.dumps({"relations": [relation()]}),
+                json.dumps({"relations": []}),
+            ]
+            index = DependencyIndex(self.sub_agent, path=path)
+
+            self.assertTrue(await index.load_or_rebuild(self.configs))
+            changed_configs = {**self.configs, "new": config("new")}
+            self.sub_agent.run.side_effect = [json.dumps({"relations": []})] * 3
+
+            self.assertTrue(await index.load_or_rebuild(changed_configs))
+            self.assertEqual(self.sub_agent.run.await_count, 5)
 
     def test_rejects_non_positive_timeout(self):
         with self.assertRaises(ValueError):

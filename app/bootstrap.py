@@ -34,9 +34,9 @@ def start_webhook_server() -> None:
 
 
 def rebuild_dependency_index() -> None:
-    """Discover configured codebase relationships before accepting events."""
+    """Load or rebuild configured codebase relationships before accepting events."""
     configs = get_config()["codebase_configs"]
-    asyncio.run(dependency_index.rebuild(configs))
+    asyncio.run(dependency_index.load_or_rebuild(configs))
 
 
 def main():
