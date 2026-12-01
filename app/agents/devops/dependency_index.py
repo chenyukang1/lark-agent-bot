@@ -5,7 +5,7 @@ import json
 import logging
 from collections.abc import Mapping
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.agents.subagents import BaseSubAgent, SubAgentFactory
 from app.config import CodebaseConfig
@@ -113,7 +113,7 @@ class DependencyIndex:
             return
 
         agent = self._sub_agent or SubAgentFactory.get_sub_agent()
-        candidates = [
+        candidate_catalog = [
             {"alias": config.alias, "description": config.semantics_hit_rule}
             for config in configs.values()
         ]
@@ -126,16 +126,24 @@ class DependencyIndex:
                         prompt=_SCAN_PROMPT.format(
                             alias=alias,
                             description=config.semantics_hit_rule,
-                            candidates=json.dumps(candidates, ensure_ascii=False),
+                            candidates=json.dumps(
+                                [item for item in candidate_catalog if item["alias"] != alias],
+                                ensure_ascii=False,
+                            ),
                         ),
                         system_prompt=_SYSTEM_PROMPT,
                     ),
                     timeout=self._scan_timeout,
                 )
-                result = DependencyScanResult.model_validate_json(response)
-                self._store_valid_relations(result.relations, alias, known_aliases)
             except Exception:
                 logger.exception("代码依赖扫描失败: alias=%s", alias)
+                continue
+            try:
+                result = DependencyScanResult.model_validate_json(response)
+            except ValidationError:
+                logger.warning("忽略格式无效的代码依赖扫描结果: alias=%s", alias)
+                continue
+            self._store_valid_relations(result.relations, alias, known_aliases)
 
     def _store_valid_relations(
         self,

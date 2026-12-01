@@ -176,6 +176,7 @@ class JenkinsClient:
             )
         console_log = self.get_build_console_output(build_number)
         payload = {
+            "alias": self._codebase_config.alias,
             "jenkins_job_name": self._codebase_config.jenkins_job_name,
             "build_number": build_number,
             "build_url": build_info["url"].rstrip("/"),

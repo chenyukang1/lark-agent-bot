@@ -1,8 +1,11 @@
+import asyncio
 import threading
 
 import lark_oapi
 from dotenv import load_dotenv
 
+from app.agents.devops.dependency_index import dependency_index
+from app.config import get_config
 from app.lark import get_lark_client
 from app.lark.handlers import (
     P2CardActionTriggerHandler,
@@ -30,10 +33,17 @@ def start_webhook_server() -> None:
     lark_oapi.logger.info("Jenkins webhook 服务在后台启动中...")
 
 
+def rebuild_dependency_index() -> None:
+    """Discover configured codebase relationships before accepting events."""
+    configs = get_config()["codebase_configs"]
+    asyncio.run(dependency_index.rebuild(configs))
+
+
 def main():
     load_dotenv()
     setup_logging()
     load_user_mapping()
+    rebuild_dependency_index()
 
     start_webhook_server()
 
