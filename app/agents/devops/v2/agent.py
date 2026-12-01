@@ -2,9 +2,11 @@ import asyncio
 
 from app.agents.devops.router import DevopsRouterDecision
 from app.agents.devops.router import DevopsRouter
+from app.agents.devops.v2.specialists.code_qa import CodeQaAgent
 from app.agents.devops.v2.specialists.codebase import CodebaseAgent
 from app.agents.devops.v2.specialists.image import ImageAnalyzeAgent
 from app.agents.devops.v2.specialists.qa import QaAgent
+from app.config import CodebaseConfig, get_config
 from app.tools import JENKINS_CLIENT_POOL
 
 
@@ -12,6 +14,7 @@ class DevopsAgentV2:
     def __init__(self):
         self.router = DevopsRouter()
         self.qa_agent = QaAgent()
+        self.code_qa_agent = CodeQaAgent()
         self.image_analyze_agent = ImageAnalyzeAgent()
         self.codebase_agent = CodebaseAgent()
 
@@ -35,6 +38,25 @@ class DevopsAgentV2:
             thread_id = f"{chat_id}_{open_id}"
             card_callback("正在作为【日常运维助手】回答问题，请稍候...")
             content = await self.qa_agent.run(user_input, thread_id)
+
+        elif decision.intent == "code_qa":
+            codebase_config = self._resolve_codebase(decision.alias)
+            if codebase_config is None:
+                available = "、".join(get_config()["codebase_configs"].keys())
+                if decision.alias:
+                    return (
+                        decision,
+                        f"未找到项目别名 `{decision.alias}`，请从以下项目中选择后重新提问：{available}",
+                    )
+                return (
+                    decision,
+                    f"请告诉我具体要查询的项目别名，可选项目：{available}",
+                )
+
+            card_callback(
+                f"正在作为【代码问答专家】检索项目【{codebase_config.alias}】的代码，请稍候..."
+            )
+            content = await self.code_qa_agent.answer(user_input, codebase_config)
 
         elif decision.intent == "troubleshoot":
             if not decision.alias:
@@ -63,6 +85,14 @@ class DevopsAgentV2:
             content = "抱歉，我无法处理您的请求。"
 
         return decision, content
+
+    def _resolve_codebase(self, alias: str | None) -> CodebaseConfig | None:
+        configs = get_config()["codebase_configs"]
+        if alias:
+            return configs.get(alias)
+        if len(configs) == 1:
+            return next(iter(configs.values()))
+        return None
 
     async def handle_image_query(
         self, chat_id: str, open_id: str, image_bytes: bytes, card_callback

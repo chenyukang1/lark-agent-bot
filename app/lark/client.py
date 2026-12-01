@@ -257,6 +257,7 @@ class LarkClient:
         header_colors = {
             "processing": "green",
             "general_qa": "green",
+            "code_qa": "green",
             "troubleshoot": "red",
             "package": "green",
         }
