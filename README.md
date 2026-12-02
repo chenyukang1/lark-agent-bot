@@ -30,6 +30,14 @@ leaves the card open. Rebuild attempts and outcomes are stored in SQLite at
 `BUILD_TRACKER_DB` (default: `logs/builds.sqlite3`); pending attempts resume when the
 bot restarts. Keep this database on persistent storage when running in a container.
 
+Cross-repository troubleshooting is guided by an AI-discovered dependency index
+between the configured codebases. It is cached at `DEPENDENCY_INDEX_PATH` (default:
+`logs/dependency_index.json`) and rebuilt at startup only when the file is missing,
+invalid, or the configured aliases change; delete the file to force a rescan. The
+index and the provider commits it points to are investigation leads, not proof: a
+cross-repository attribution is reported only when the build error and the provider
+diff support it.
+
 For externally reachable webhooks, set `WEBHOOK_TOKEN` and configure Jenkins to send
 the same value in the `X-Webhook-Token` header for both build event endpoints. Without
 this setting, restrict webhook access at the network layer.

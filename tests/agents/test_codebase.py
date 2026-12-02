@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from app.agents.devops.dependency_index import DependencyRelation
 from app.agents.devops.v2.specialists.codebase import CodebaseAgent
 
 
@@ -55,6 +56,83 @@ class CodebaseOutputTest(unittest.IsolatedAsyncioTestCase):
         prompt = self.agent._sub_agent.run.call_args.kwargs["prompt"]
         self.assertIn("test-job #42", prompt)
         self.assertIn("定位证据", prompt)
+
+    async def test_includes_only_related_dependency_leads_in_prompt(self):
+        self.agent._sub_agent.run.return_value = self.report
+        relation = DependencyRelation(
+            consumer_alias="consumer",
+            provider_alias="provider",
+            interface_name="OrderApi.create",
+            protocol_or_usage="OpenFeign HTTP",
+            summary="Create orders",
+            evidence=("src/OrderClient.java:12",),
+            confidence=0.9,
+        )
+        self.agent._dependency_index = SimpleNamespace(
+            relations_for=lambda alias: [relation] if alias == "stage" else []
+        )
+        payload = json.loads(self.payload)
+        payload["alias"] = "stage"
+
+        await self.agent.codebase_analysis(json.dumps(payload))
+
+        prompt = self.agent._sub_agent.run.call_args.kwargs["prompt"]
+        self.assertIn("OrderApi.create", prompt)
+        self.assertIn("src/OrderClient.java:12", prompt)
+
+    async def test_includes_provider_commit_candidates_in_prompt(self):
+        self.agent._sub_agent.run.return_value = self.report
+        relation = DependencyRelation(
+            consumer_alias="stage",
+            provider_alias="backend",
+            interface_name="OrderApi.create",
+            protocol_or_usage="OpenFeign HTTP",
+            summary="Create orders",
+            evidence=("src/OrderClient.java:12",),
+            confidence=0.9,
+        )
+        self.agent._dependency_index = SimpleNamespace(
+            relations_for=lambda alias: [relation] if alias == "stage" else []
+        )
+        provider_commits = [
+            {
+                "provider_alias": "backend",
+                "interfaces": ["OrderApi.create"],
+                "available": True,
+                "commits": [
+                    {
+                        "commit": "abc1234",
+                        "author": "Backend Dev",
+                        "email": "backend@example.com",
+                        "files": ["src/OrderController.java"],
+                    }
+                ],
+            }
+        ]
+        payload = json.loads(self.payload)
+        payload["alias"] = "stage"
+
+        with patch(
+            "app.agents.devops.v2.specialists.codebase.collect_provider_evidence",
+            return_value=provider_commits,
+        ):
+            await self.agent.codebase_analysis(json.dumps(payload))
+
+        prompt = self.agent._sub_agent.run.call_args.kwargs["prompt"]
+        self.assertIn("Backend Dev", prompt)
+        self.assertIn("src/OrderController.java", prompt)
+
+    async def test_marks_absent_dependency_leads_in_prompt(self):
+        self.agent._sub_agent.run.return_value = self.report
+        self.agent._dependency_index = SimpleNamespace(relations_for=lambda alias: [])
+        payload = json.loads(self.payload)
+        payload["alias"] = "stage"
+
+        await self.agent.codebase_analysis(json.dumps(payload))
+
+        prompt = self.agent._sub_agent.run.call_args.kwargs["prompt"]
+        self.assertIn("无可用跨仓库依赖线索", prompt)
+        self.assertIn("无可用跨仓库候选提交", prompt)
 
     async def test_preserves_output_without_report_header(self):
         for content in ("无法完成分析，请检查仓库权限。", ""):

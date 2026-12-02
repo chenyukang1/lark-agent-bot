@@ -131,6 +131,7 @@ class JenkinsClientTest(unittest.TestCase):
         payload = json.loads(self.client.get_latest_failed_build_info())
 
         self.assertEqual(payload["jenkins_job_name"], "folder/staging")
+        self.assertEqual(payload["alias"], "stage")
         self.assertEqual(payload["build_number"], 42)
         self.assertEqual(payload["project_path"], "/tmp/project")
         self.assertEqual(payload["git_branch"], "staging")
