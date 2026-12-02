@@ -3,7 +3,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from app.agents.devops.router import DevopsRouterDecision
 from app.agents.devops.v2.specialists.codebase import CodebaseAgent
+from app.lark.handlers import parse_agent_output
 
 
 class CodebaseOutputTest(unittest.IsolatedAsyncioTestCase):
@@ -63,3 +65,31 @@ class CodebaseOutputTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     await self.agent.codebase_analysis(self.payload), content
                 )
+
+    async def test_github_notification_uses_resolved_change_set_author(self):
+        sha = "a" * 40
+        report = "## 🚨 Jenkins构建信息\n编译失败"
+        payload = json.loads(self.payload)
+        payload.update(github_repository="org/repo", commits=[{"id": sha}])
+        decision = DevopsRouterDecision(intent="troubleshoot", alias="stage")
+        with patch("app.agents.devops.v2.specialists.codebase.resolve_commit_open_id") as resolve:
+            for found_sha, open_id in ((sha, "ou_author"), (sha, ""), ("b" * 40, "")):
+                with self.subTest(found_sha=found_sha, open_id=open_id):
+                    resolve.reset_mock()
+                    resolve.return_value = open_id
+                    self.agent._sub_agent.run.return_value = (
+                        report + '\n$$METADATA:{"commit_sha": "' + found_sha + '"}$$'
+                    )
+                    content = await self.agent.codebase_analysis(json.dumps(payload))
+                    output = parse_agent_output((decision, content))
+
+                    self.assertEqual(output.report_content, report)
+                    self.assertEqual(output.open_id, open_id or None)
+                    if open_id:
+                        self.assertIn(f'<at user_id="{open_id}">', json.loads(output.notify_content)["text"])
+                    else:
+                        self.assertIsNone(output.notify_content)
+                    if found_sha == sha:
+                        resolve.assert_called_once_with("org/repo", sha)
+                    else:
+                        resolve.assert_not_called()

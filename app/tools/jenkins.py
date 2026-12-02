@@ -175,6 +175,7 @@ class JenkinsClient:
                 f"构建 #{build_number} 的状态不是 FAILURE: {build_info.get('result')}"
             )
         console_log = self.get_build_console_output(build_number)
+        change_sets = [build_info.get("changeSet") or {}, *(build_info.get("changeSets") or [])]
         payload = {
             "jenkins_job_name": self._codebase_config.jenkins_job_name,
             "build_number": build_number,
@@ -183,7 +184,8 @@ class JenkinsClient:
             "commit_range": self._extract_commit_range(build_info),
             "commits": [
                 {"id": item.get("commitId", ""), "message": item.get("msg", "")}
-                for item in build_info.get("changeSet", {}).get("items", [])
+                for changes in change_sets
+                for item in changes.get("items", [])
                 if item.get("commitId")
             ],
             "build_errors": self.extract_jenkins_build_errors(console_log),
@@ -191,6 +193,8 @@ class JenkinsClient:
             "project_path": self._codebase_config.project_path,
             "git_branch": self._codebase_config.git_branch,
         }
+        if self._codebase_config.github_repository:
+            payload["github_repository"] = self._codebase_config.github_repository
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     def extract_jenkins_build_errors(
@@ -241,7 +245,7 @@ class JenkinsClient:
             return ""
 
     def _extract_commit_range(self, build_info: dict) -> str:
-        change_set = build_info.get("changeSet", {})
+        change_set = build_info.get("changeSet") or {}
         items = change_set.get("items", [])
         if not items:
             return ""

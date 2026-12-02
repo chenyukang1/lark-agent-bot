@@ -7,6 +7,8 @@ import lark_oapi as lark
 from lark_oapi.api.contact.v3 import (
     FindByDepartmentUserRequest,
     FindByDepartmentUserResponse,
+    GetUserRequest,
+    GetUserResponse,
 )
 from lark_oapi.api.im.v1 import (
     CreateMessageRequest,
@@ -340,6 +342,18 @@ class LarkClient:
             raise LarkClientError(error_detail)
 
         return response
+
+    def get_open_id_by_user_id(self, user_id: str) -> str:
+        request = GetUserRequest.builder().user_id(user_id).user_id_type("user_id").build()
+        try:
+            response: GetUserResponse = self._client.contact.v3.user.get(request)  # type: ignore
+        except Exception:
+            logger.warning("飞书 user_id 转换 open_id 请求失败")
+            return ""
+        if response.success() and response.data and response.data.user:
+            return response.data.user.open_id or ""
+        logger.warning("飞书 user_id 转换 open_id 失败: code=%s", response.code)
+        return ""
 
     def find_users_by_department(self, department_id: str) -> dict[str, str]:
         users: dict[str, str] = {}

@@ -20,6 +20,11 @@ class CodebaseConfig(BaseModel):
     semantics_hit_rule: str = Field(
         description="语义命中规则，用于判断用户输入是否命中该配置"
     )
+    github_repository: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$",
+        description="用于按提交 SHA 查作者的 GitHub 仓库（owner/repo）",
+    )
 
 
 def _config_path() -> Path:

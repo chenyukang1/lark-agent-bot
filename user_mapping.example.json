@@ -1,3 +1,5 @@
 {
-  "user@example.com": "ou_xxxxxxxxxxxxxxxxxxxxxxxx"
+  "12345678": "ou_xxxxxxxxxxxxxxxxxxxxxxxx",
+  "98765432": "your_feishu_user_id",
+  "user@example.com": "ou_yyyyyyyyyyyyyyyyyyyyyyyy"
 }

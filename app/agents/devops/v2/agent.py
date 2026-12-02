@@ -3,7 +3,7 @@ import asyncio
 from app.agents.devops.router import DevopsRouterDecision
 from app.agents.devops.router import DevopsRouter
 from app.agents.devops.v2.specialists.code_qa import CodeQaAgent
-from app.agents.devops.v2.specialists.codebase import CodebaseAgent
+from app.agents.devops.v2.specialists.codebase import CodebaseAgent, GitHubBuildReport
 from app.agents.devops.v2.specialists.image import ImageAnalyzeAgent
 from app.agents.devops.v2.specialists.qa import QaAgent
 from app.config import CodebaseConfig, get_config
@@ -20,7 +20,7 @@ class DevopsAgentV2:
 
     async def analyze_failed_build(
         self, alias: str, build_number: int, card_callback
-    ) -> tuple[DevopsRouterDecision, str]:
+    ) -> tuple[DevopsRouterDecision, str | GitHubBuildReport]:
         decision = DevopsRouterDecision(intent="troubleshoot", alias=alias)
         card_callback(f"正在分析 Jenkins 构建 #{build_number}，请稍候...")
         jenkins_client = JENKINS_CLIENT_POOL.get_jenkins_client(alias)
@@ -67,7 +67,7 @@ class DevopsAgentV2:
 
             card_callback("正在作为【构建故障分析专家】分析故障原因，请稍候...")
             jenkins_client = JENKINS_CLIENT_POOL.get_jenkins_client(decision.alias)
-            payload = jenkins_client.get_latest_failed_build_info()
+            payload = await asyncio.to_thread(jenkins_client.get_latest_failed_build_info)
             content = await self.codebase_agent.codebase_analysis(payload)
 
         elif decision.intent == "package":

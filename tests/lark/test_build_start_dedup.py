@@ -14,7 +14,7 @@ class BuildStartDedupTest(unittest.IsolatedAsyncioTestCase):
             state.clear()
             self.addCleanup(state.clear)
         self.event = SimpleNamespace(
-            codebase_confg=SimpleNamespace(alias="stage"), build_number=42,
+            codebase_confg=SimpleNamespace(alias="stage", github_repository=None), build_number=42,
             job_name="jenkins-stage",
         )
         self.changes = BuildChanges(
