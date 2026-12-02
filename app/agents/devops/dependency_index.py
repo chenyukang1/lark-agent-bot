@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -47,8 +47,9 @@ _SCAN_PROMPT = """当前仓库别名：{alias}
   ]
 }}
 
-confidence 必须在 0 到 1 之间。每个 relation 至少提供一条真实源码证据。"""
-
+confidence 必须在 0 到 1 之间。每个 relation 至少提供一条真实源码证据。
+只输出这个 JSON 对象本身：第一个非空字符必须是 {{，最后一个非空字符必须是 }}。
+"""
 
 class DependencyRelation(BaseModel):
     """A direct, repository-level dependency found in source code."""
@@ -82,12 +83,64 @@ class DependencyScanResult(BaseModel):
     relations: list[DependencyRelation]
 
 
+def parse_scan_response(raw: str | None) -> DependencyScanResult | None:
+    """Parse a scan answer by cutting out the JSON objects the model emitted.
+
+    Models often wrap the answer in prose, fences, or reasoning; the response is
+    matched by brace depth (ignoring braces inside strings) and only the matched
+    objects are parsed. Surrounding text is discarded rather than retried.
+    """
+    if not raw or not raw.strip():
+        return None
+    text = raw.strip()
+    for candidate in (text, *_iter_json_objects(text)):
+        try:
+            payload = json.loads(candidate)
+        except ValueError:
+            continue
+        try:
+            return DependencyScanResult.model_validate(payload)
+        except ValidationError:
+            continue
+    return None
+
+
+def _iter_json_objects(text: str) -> Iterator[str]:
+    """Yield balanced ``{...}`` substrings, respecting strings and escapes."""
+    start: int | None = None
+    depth = 0
+    in_string = False
+    escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == "}" and depth:
+            depth -= 1
+            if depth == 0 and start is not None:
+                yield text[start : index + 1]
+                start = None
+
+
 class DependencyIndexSnapshot(BaseModel):
     """The on-disk format for a dependency index."""
 
     schema_version: Literal[1] = 1
     aliases: tuple[str, ...]
     relations: list[DependencyRelation]
+    # Aliases whose scan completed; older files omit it and are treated as complete.
+    scanned_aliases: tuple[str, ...] | None = None
 
 
 class DependencyIndex:
@@ -111,6 +164,7 @@ class DependencyIndex:
         self._path = Path(path) if path is not None else None
         self._scan_timeout = scan_timeout
         self._relations: dict[tuple[object, ...], DependencyRelation] = {}
+        self._scanned_aliases: set[str] = set()
 
     @property
     def path(self) -> Path:
@@ -126,9 +180,14 @@ class DependencyIndex:
 
     def clear(self) -> None:
         self._relations.clear()
+        self._scanned_aliases.clear()
 
     def load(self, configs: Mapping[str, CodebaseConfig]) -> bool:
-        """Load a compatible on-disk index into memory without invoking an AI agent."""
+        """Load a compatible on-disk index without invoking an AI agent.
+
+        Returns whether the cache covers every configured alias. A partial cache
+        keeps its scanned aliases so only the missing ones are rescanned.
+        """
         self.clear()
         try:
             content = self.path.read_text(encoding="utf-8")
@@ -151,14 +210,26 @@ class DependencyIndex:
 
         for relation in snapshot.relations:
             self._store_valid_relations([relation], relation.consumer_alias, aliases)
-        logger.info("已加载代码依赖索引: path=%s", self.path)
-        return True
+        scanned = (
+            aliases
+            if snapshot.scanned_aliases is None
+            else set(snapshot.scanned_aliases) & aliases
+        )
+        self._scanned_aliases = set(scanned)
+        logger.info(
+            "已加载代码依赖索引: path=%s, scanned=%s/%s",
+            self.path,
+            len(self._scanned_aliases),
+            len(aliases),
+        )
+        return self._scanned_aliases == aliases
 
     def save(self, configs: Mapping[str, CodebaseConfig]) -> None:
         """Atomically write the current table so the next process can reuse it."""
         snapshot = DependencyIndexSnapshot(
             aliases=tuple(sorted(configs)),
             relations=list(self._relations.values()),
+            scanned_aliases=tuple(sorted(self._scanned_aliases)),
         )
         path = self.path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -181,22 +252,45 @@ class DependencyIndex:
                 temporary_path.unlink()
 
     async def load_or_rebuild(self, configs: Mapping[str, CodebaseConfig]) -> bool:
-        """Load the JSON cache or scan and save it when no compatible cache exists.
+        """Load the JSON cache and scan only aliases it does not cover yet.
 
-        Returns whether a fresh scan completed and was persisted.
+        Partial results are persisted so a failed repository does not discard
+        successful scans. Returns whether every configured alias is scanned.
         """
-        if self.load(configs):
-            return False
-        if not await self.rebuild(configs):
-            logger.warning("代码依赖扫描未完成，未写入索引文件: path=%s", self.path)
-            return False
-        self.save(configs)
-        return True
+        complete = self.load(configs)
+        pending = [alias for alias in configs if alias not in self._scanned_aliases]
+        if not pending:
+            return complete
 
-    async def rebuild(self, configs: Mapping[str, CodebaseConfig]) -> bool:
-        """Replace the table by scanning every configured repository once."""
-        self.clear()
-        if not configs:
+        logger.info(
+            "开始扫描代码依赖: aliases=%s, path=%s",
+            ",".join(pending),
+            self.path,
+        )
+        complete = await self.rebuild(configs, aliases=pending)
+        if self._scanned_aliases:
+            self.save(configs)
+            logger.info(
+                "代码依赖索引已写入: path=%s, scanned=%s/%s",
+                self.path,
+                len(self._scanned_aliases),
+                len(configs),
+            )
+        else:
+            logger.warning("代码依赖扫描未完成，未写入索引文件: path=%s", self.path)
+        return complete
+
+    async def rebuild(
+        self,
+        configs: Mapping[str, CodebaseConfig],
+        *,
+        aliases: Sequence[str] | None = None,
+    ) -> bool:
+        """Scan ``aliases`` (all configured repositories by default) once."""
+        if aliases is None:
+            self.clear()
+        targets = list(aliases if aliases is not None else configs)
+        if not targets:
             return True
 
         agent = self._sub_agent or SubAgentFactory.get_sub_agent()
@@ -205,34 +299,46 @@ class DependencyIndex:
         ]
         known_aliases = set(configs)
         completed_scans = 0
-        for alias, config in configs.items():
-            try:
-                response = await asyncio.wait_for(
-                    agent.run(
-                        work_dir=config.project_path,
-                        prompt=_SCAN_PROMPT.format(
-                            alias=alias,
-                            description=config.semantics_hit_rule,
-                            candidates=json.dumps(
-                                [item for item in candidate_catalog if item["alias"] != alias],
-                                ensure_ascii=False,
-                            ),
-                        ),
-                        system_prompt=_SYSTEM_PROMPT,
-                    ),
-                    timeout=self._scan_timeout,
-                )
-            except Exception:
-                logger.exception("代码依赖扫描失败: alias=%s", alias)
-                continue
-            try:
-                result = DependencyScanResult.model_validate_json(response)
-            except ValidationError:
-                logger.warning("忽略格式无效的代码依赖扫描结果: alias=%s", alias)
+        for alias in targets:
+            config = configs[alias]
+            prompt = _SCAN_PROMPT.format(
+                alias=alias,
+                description=config.semantics_hit_rule,
+                candidates=json.dumps(
+                    [item for item in candidate_catalog if item["alias"] != alias],
+                    ensure_ascii=False,
+                ),
+            )
+            result = await self._scan(agent, config, prompt)
+            if result is None:
                 continue
             self._store_valid_relations(result.relations, alias, known_aliases)
+            self._scanned_aliases.add(alias)
             completed_scans += 1
-        return completed_scans == len(configs)
+        return completed_scans == len(targets)
+
+    async def _scan(
+        self,
+        agent: BaseSubAgent,
+        config: CodebaseConfig,
+        prompt: str,
+    ) -> DependencyScanResult | None:
+        try:
+            response = await asyncio.wait_for(
+                agent.run(
+                    work_dir=config.project_path,
+                    prompt=prompt,
+                    system_prompt=_SYSTEM_PROMPT,
+                ),
+                timeout=self._scan_timeout,
+            )
+        except Exception:
+            logger.exception("代码依赖扫描失败: alias=%s", config.alias)
+            return None
+        result = parse_scan_response(response)
+        if result is None:
+            logger.warning("忽略格式无效的代码依赖扫描结果: alias=%s", config.alias)
+        return result
 
     def _store_valid_relations(
         self,

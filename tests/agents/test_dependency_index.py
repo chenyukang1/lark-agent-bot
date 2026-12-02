@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from app.agents.devops.dependency_index import DependencyIndex
+from app.agents.devops.dependency_index import DependencyIndex, parse_scan_response
 from app.config import CodebaseConfig
 
 
@@ -66,7 +66,10 @@ class DependencyIndexTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.index.relations_for("consumer"), [])
 
     async def test_scan_failure_does_not_prevent_later_repositories(self):
-        self.sub_agent.run.side_effect = [RuntimeError("unavailable"), json.dumps({"relations": []})]
+        self.sub_agent.run.side_effect = [
+            RuntimeError("unavailable"),
+            json.dumps({"relations": []}),
+        ]
 
         await self.index.rebuild(self.configs)
 
@@ -78,6 +81,47 @@ class DependencyIndexTest(unittest.IsolatedAsyncioTestCase):
 
         await self.index.rebuild(self.configs)
 
+        self.assertEqual(self.sub_agent.run.await_count, 2)
+        self.assertEqual(self.index.relations_for("consumer"), [])
+
+    async def test_accepts_json_wrapped_in_fences_and_prose(self):
+        fenced = "扫描完成。\n```json\n" + json.dumps({"relations": [relation()]}) + "\n```\n以上。"
+        self.sub_agent.run.side_effect = [fenced, json.dumps({"relations": []})]
+
+        await self.index.rebuild(self.configs)
+
+        self.assertEqual(len(self.index.relations_for("provider")), 1)
+
+    async def test_truncates_prose_and_nested_braces_when_matching_json(self):
+        payload = {"relations": [relation()]}
+        payload["relations"][0]["summary"] = "Return {order} for user"
+        response = (
+            "分析结论如下，先看依赖：\n"
+            + json.dumps(payload, ensure_ascii=False)
+            + "\n以上是全部关系，未发现其他依赖。"
+        )
+        self.sub_agent.run.side_effect = [response, json.dumps({"relations": []})]
+
+        await self.index.rebuild(self.configs)
+
+        relations = self.index.relations_for("provider")
+        self.assertEqual(len(relations), 1)
+        self.assertEqual(relations[0].summary, "Return {order} for user")
+
+    async def test_skips_invalid_braces_before_the_real_object(self):
+        response = "{这不是 JSON} 中间说明 " + json.dumps({"relations": [relation()]})
+
+        result = parse_scan_response(response)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result.relations), 1)
+
+    async def test_prose_without_json_marks_scan_incomplete(self):
+        self.sub_agent.run.side_effect = ["no json", json.dumps({"relations": []})]
+
+        completed = await self.index.rebuild(self.configs)
+
+        self.assertFalse(completed)
         self.assertEqual(self.index.relations_for("consumer"), [])
 
     async def test_load_or_rebuild_persists_then_reuses_compatible_index(self):
@@ -93,9 +137,31 @@ class DependencyIndexTest(unittest.IsolatedAsyncioTestCase):
 
             second_agent = SimpleNamespace(run=AsyncMock())
             second_index = DependencyIndex(second_agent, path=path)
-            self.assertFalse(await second_index.load_or_rebuild(self.configs))
+            self.assertTrue(await second_index.load_or_rebuild(self.configs))
             second_agent.run.assert_not_awaited()
             self.assertEqual(len(second_index.relations_for("provider")), 1)
+
+    async def test_partial_scan_is_saved_and_only_missing_alias_is_rescanned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dependencies.json"
+            self.sub_agent.run.side_effect = [
+                "no json",
+                json.dumps({"relations": []}),
+            ]
+            first_index = DependencyIndex(self.sub_agent, path=path)
+
+            self.assertFalse(await first_index.load_or_rebuild(self.configs))
+            snapshot = json.loads(path.read_text())
+            self.assertEqual(snapshot["scanned_aliases"], ["provider"])
+
+            resumed_agent = SimpleNamespace(
+                run=AsyncMock(return_value=json.dumps({"relations": [relation()]}))
+            )
+            resumed_index = DependencyIndex(resumed_agent, path=path)
+
+            self.assertTrue(await resumed_index.load_or_rebuild(self.configs))
+            self.assertEqual(resumed_agent.run.await_count, 1)
+            self.assertEqual(len(resumed_index.relations_for("provider")), 1)
 
     async def test_invalid_or_stale_file_is_rebuilt(self):
         with tempfile.TemporaryDirectory() as directory:
