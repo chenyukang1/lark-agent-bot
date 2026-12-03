@@ -20,6 +20,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 
 from app.agents import devopsAgentV2
 from app.agents.devops.router import DevopsRouterDecision
+from app.agents.devops.v2.specialists.codebase import GitHubBuildReport
 from app.lark.model import (
     SendAlarmCardPayload,
     SendMessagePayload,
@@ -397,7 +398,7 @@ def handle_agent_output(
     card_message_id: str,
     receive_id_type: str,
     receive_id: str,
-    agent_output: tuple[str, str],
+    agent_output: tuple[DevopsRouterDecision, str | GitHubBuildReport],
     *,
     source_build_number: int | None = None,
 ) -> None:
@@ -441,8 +442,15 @@ def handle_agent_output(
             }
 
 
-def parse_agent_output(agent_output) -> AgentOutputResult:
+def parse_agent_output(
+    agent_output: tuple[DevopsRouterDecision, str | GitHubBuildReport],
+) -> AgentOutputResult:
     decision, content = agent_output
+    if isinstance(content, GitHubBuildReport):
+        open_id = content.author_open_id or None
+        notification = _mention_notification(f'<at user_id="{open_id}"></at>') if open_id else None
+        return AgentOutputResult(open_id, decision, notification, content.content, "success")
+
     try:
         metadata_matches = re.findall(r"\$\$METADATA:(.*?)\$\$", content)
 
@@ -486,7 +494,11 @@ def _build_notify_content(metadata: dict):
     else:
         raise ValueError("open_id not found")
 
-    return open_id, json.dumps(
+    return open_id, _mention_notification(feishu_at_tag)
+
+
+def _mention_notification(feishu_at_tag: str) -> str:
+    return json.dumps(
         {
             "text": (
                 f"{feishu_at_tag} 同学，你提交的代码引发了最新的 Jenkins 构建失败，请尽快修复"

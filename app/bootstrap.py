@@ -23,9 +23,7 @@ def start_webhook_server() -> None:
             lark_oapi.logger.exception("Jenkins webhook 服务启动失败")
             raise
 
-    thread = threading.Thread(
-        target=_run_webhook_server, daemon=True, name="jenkins-webhook-server"
-    )
+    thread = threading.Thread(target=_run_webhook_server, daemon=True, name="jenkins-webhook-server")
     thread.start()
     lark_oapi.logger.info("Jenkins webhook 服务在后台启动中...")
 
@@ -34,7 +32,6 @@ def main():
     load_dotenv()
     setup_logging()
     load_user_mapping()
-
     start_webhook_server()
 
     # Create API client for sending messages
@@ -46,15 +43,11 @@ def main():
     # Register event handler.
     event_handler = (
         lark_oapi.EventDispatcherHandler.builder("", "")
-        .register_p2_im_message_receive_v1(
-            lambda data: p2_im_message_handler.handle(data)
-        )
+        .register_p2_im_message_receive_v1(lambda data: p2_im_message_handler.handle(data))
         .register_p2_im_chat_access_event_bot_p2p_chat_entered_v1(
             lambda data: p2_im_chat_bot_entered_handler.handle(data)
         )
-        .register_p2_card_action_trigger(
-            lambda data: p2_card_action_trigger_handler.handle(data)
-        )
+        .register_p2_card_action_trigger(lambda data: p2_card_action_trigger_handler.handle(data))
         .build()
     )
 

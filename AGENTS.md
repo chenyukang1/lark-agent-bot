@@ -1,46 +1,21 @@
-# Repository Guidelines
+# Repository guidelines
 
-## Project Structure & Module Organization
+## Run and verify
 
-- `main.py` starts the application through `app/bootstrap.py`.
-- `app/agents/` contains DevOps agents, subagents, and DDL analysis.
-- `app/tools/` provides Git, Jenkins, and build-log utilities.
-- `app/lark/` contains Feishu clients, event handlers, cards, and user resolution.
-- `app/webhook/` exposes FastAPI endpoints for Jenkins callbacks.
-- `app/config.py` manages application and codebase configuration.
-- `tests/` contains automated tests organized by subsystem; `docs/` contains documentation assets.
+- From the repository root, use Python 3.14+ and `uv`. `./bootstrap.sh` creates missing `.env`, `codebase_configs.json`, and `user_mapping.json` from their examples and exits on that first run so you can configure them. With local config in place, run `uv run main.py`.
+- Full suite: `uv run python -m unittest discover -v`. One test: `uv run python -m unittest tests.webhook.test_app.WebhookTest.test_health_and_build_start_dispatch -v`. No repo-configured lint, formatting, or type-check step.
+- Mock Jenkins, Feishu, GitHub, and model calls; tests that need Git use temporary repositories. Use FastAPI `TestClient` as a context manager to exercise lifespan, and mock its config loading instead of relying on local files. `tests/test_imports.py` checks that importing the app requires no config or credentials; keep service initialization lazy.
 
-Keep external service integrations separate from agent orchestration and webhook handling.
+## Runtime paths and invariants
 
-## Build, Test, and Development Commands
+- `main.py` delegates to `app/bootstrap.py`, which starts `app.webhook.app:app` in a background thread (port `8000` by default) and runs Feishu's WebSocket client. Feishu message/card events go to `app/lark/handlers.py` via the long connection; `/health` checks only the HTTP server, not Feishu or Jenkins.
+- Feishu chat and Jenkins failure diagnosis both use **DevOps V2**; V3 is a standalone harness (see `app/agents/devops/v3/README.md`). Jenkins HTTP routes dispatch through `app/lark/callback.py`. Keep external calls in their adapters and blocking Git/Jenkins/Feishu calls off the async event loops.
+- Failure callbacks diagnose the event's exact `build_number`. Build-start DDL review runs only at `CHECKOUT_COMPLETED` and uses that build's `changeSet`/`changeSets`; preserve duplicate-callback handling. Rebuild tracking follows the queue into its resulting build and resolves the card only on `SUCCESS`.
+- `WEBHOOK_TOKEN`, when configured, is sent as `X-Webhook-Token`; existing Jenkins routes accept requests without a token when it is unset. `app/config.py` caches settings, so restart after config edits and clear that cache in tests that change its inputs.
 
-Use Python 3.14+ and `uv`.
+## Local config and Docker
 
-- `uv sync`: install dependencies from the project configuration and lockfile.
-- `./bootstrap.sh`: install dependencies, create missing local configuration files from examples, and start the application once configured.
-- `uv run main.py`: run the bot and background webhook server.
-- `uv run python -m unittest discover -v`: run the complete test suite.
-- `uv run python -m unittest tests.webhook.test_app -v`: run targeted webhook tests.
-- `docker compose up --build`: build and start the containerized service.
+- Keep real `.env`, `codebase_configs.json`, `user_mapping.json`, and runtime logs out of commits and secrets out of logs. For `github_repository` projects, map GitHub `author.id` to a Feishu ID in `user_mapping.json`; `GITHUB_TOKEN` authenticates the commit lookup, not `git fetch`.
+- `docker compose up --build` mounts local config and `logs/`, but no codebase clones. Mount full clones (including `.git`), set `project_path` to the container path, and make the repository writable by the container's `app` user for `git fetch`. Keep `BUILD_TRACKER_DB` (default `logs/builds.sqlite3`) on a persistent mount.
 
-## Coding Style & Naming Conventions
-
-Use four-space indentation, `snake_case` for functions and modules, and `PascalCase` for classes. Follow surrounding import and formatting conventions. Add type annotations to public interfaces and use Pydantic models for validated payloads.
-
-Keep blocking Git, Jenkins, and Feishu operations off asynchronous event loops. No formatter or linter is currently configured; avoid unrelated formatting changes.
-
-## Testing Guidelines
-
-Tests use standard-library `unittest`, including `IsolatedAsyncioTestCase`, `unittest.mock`, and FastAPI `TestClient`. Name files `test_*.py` and methods `test_*`.
-
-Mock external services rather than contacting live Jenkins, Feishu, or model APIs. Cover routing, validation, failure handling, and duplicate callbacks when changing these behaviors. No coverage threshold is configured. Report existing failures separately from regressions.
-
-## Commit & Pull Request Guidelines
-
-Recent commits use prefixes such as `feat:` and `fix:` followed by concise descriptions. Keep commits focused.
-
-PRs should explain the problem, resulting behavior, configuration changes, and validation performed. Link relevant issues; include screenshots when changing visible cards.
-
-## Security & Configuration
-
-Use `.env.example`, `codebase_configs.example.json`, and `user_mapping.example.json` as templates. Never commit credentials, local mappings, or runtime logs. Avoid logging tokens or secrets.
+Use the repository's concise `feat:`/`fix:` commit titles. For PRs that change visible Feishu cards, include screenshots.

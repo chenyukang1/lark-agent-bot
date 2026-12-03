@@ -1,9 +1,12 @@
 import asyncio
 import json
+import re
+from dataclasses import dataclass
 
 import lark_oapi as lark
 
 from app.agents.subagents import SubAgentFactory
+from app.lark.users import resolve_commit_open_id
 from app.tools.git import GitRepository
 
 ANALYSIS_PROMPT = """
@@ -33,8 +36,12 @@ git提交范围为 {commit_range},
 - **修复建议**：[给出具体的修改建议。如果是代码问题，请在此处提供一个明晰的修改后示例代码块]
 
 只有在提交和报错之间有明确代码证据时，才在回答末尾另起一行输出元数据标签（后台会据此提醒提交人）：
-$$METADATA:{{"email": "找到的嫌疑人Git邮箱", "name": "找到的嫌疑人Git名字"}}$$
+{metadata_format}
 """
+
+LEGACY_METADATA = '$$METADATA:{"email": "相关 Git 作者邮箱", "name": "相关 Git 作者姓名"}$$'
+GITHUB_METADATA = '$$METADATA:{"commit_sha": "从本次 changeSet 复制的完整提交 SHA"}$$'
+METADATA_TAG = re.compile(r"\$\$METADATA:([^\r\n]*?)\$\$")
 
 SYSTEM_PROMPT = """
 你是一个资深的 CI/CD 排障专家，目标是从指定的 Jenkins 失败构建中，定位最可能导致失败的提交人（committer）。
@@ -43,11 +50,17 @@ SYSTEM_PROMPT = """
 """
 
 
+@dataclass(frozen=True)
+class GitHubBuildReport:
+    content: str
+    author_open_id: str = ""
+
+
 class CodebaseAgent:
     def __init__(self) -> None:
         self._sub_agent = SubAgentFactory.get_sub_agent()
 
-    async def codebase_analysis(self, payload: str) -> str:
+    async def codebase_analysis(self, payload: str) -> str | GitHubBuildReport:
         """
         分析指定 Jenkins Job 的代码库。
         :param jenkins_job_name: Jenkins Job 名称
@@ -59,15 +72,18 @@ class CodebaseAgent:
         repo = GitRepository(payload["project_path"], timeout=60)
         await asyncio.to_thread(repo.fetch)
 
+        github_repository = payload.get("github_repository")
+        commits = payload.get("commits", [])
         prompt = ANALYSIS_PROMPT.format(
             jenkins_job_name=payload["jenkins_job_name"],
             build_number=payload["build_number"],
             build_url=payload["build_url"],
             duration_ms=payload["duration_ms"],
             commit_range=payload["commit_range"],
-            commits=json.dumps(payload.get("commits", []), ensure_ascii=False),
+            commits=json.dumps(commits, ensure_ascii=False),
             build_errors=payload["build_errors"],
             server_errors=payload["server_errors"],
+            metadata_format=GITHUB_METADATA if github_repository else LEGACY_METADATA,
         )
 
         content = await self._sub_agent.run(
@@ -75,4 +91,22 @@ class CodebaseAgent:
         )
         # 按报告首标题裁掉模型额外输出的引导语，保留正文和末尾元数据。
         report_start = content.find("## 🚨 Jenkins构建信息")
-        return content[report_start:] if report_start >= 0 else content
+        if report_start >= 0:
+            content = content[report_start:]
+        if not github_repository:
+            return content
+
+        tags = list(METADATA_TAG.finditer(content))
+        report = METADATA_TAG.sub("", content).strip()
+        if len(tags) != 1 or content[tags[0].end() :].strip():
+            return GitHubBuildReport(report)
+        try:
+            metadata = json.loads(tags[0][1])
+        except json.JSONDecodeError:
+            return GitHubBuildReport(report)
+        sha = metadata.get("commit_sha") if isinstance(metadata, dict) else None
+        change_set_shas = {item["id"].lower() for item in commits}
+        if not isinstance(sha, str) or sha.lower() not in change_set_shas:
+            return GitHubBuildReport(report)
+        open_id = await asyncio.to_thread(resolve_commit_open_id, github_repository, sha.lower())
+        return GitHubBuildReport(report, open_id)

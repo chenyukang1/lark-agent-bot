@@ -12,7 +12,7 @@ from app.tools.git import GitRepository
 class BuildStartCommitsTest(unittest.IsolatedAsyncioTestCase):
     async def test_passes_only_jenkins_commits_grouped_by_recipient(self):
         event = SimpleNamespace(
-            codebase_confg=SimpleNamespace(alias="stage"), build_number=42
+            codebase_confg=SimpleNamespace(alias="stage", github_repository=None), build_number=42
         )
         commits = {
             "a" * 40: {"name": "Alice", "email": "alice@example.com"},
@@ -33,7 +33,7 @@ class BuildStartCommitsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_change_set_skips_review(self):
         event = SimpleNamespace(
-            codebase_confg=SimpleNamespace(alias="stage"), build_number=43
+            codebase_confg=SimpleNamespace(alias="stage", github_repository=None), build_number=43
         )
         review = AsyncMock()
         agent = SimpleNamespace(review_code=review, send_ddl_notice=AsyncMock())
@@ -43,6 +43,32 @@ class BuildStartCommitsTest(unittest.IsolatedAsyncioTestCase):
         ):
             await callback.jenkins_start_callback(event)
         review.assert_not_awaited()
+
+    async def test_github_groups_different_emails_for_same_author_and_skips_unmapped(self):
+        event = SimpleNamespace(
+            codebase_confg=SimpleNamespace(alias="stage", github_repository="org/repo"),
+            build_number=44,
+        )
+        first, second, unknown = "a" * 40, "b" * 40, "c" * 40
+        commits = {
+            first: {"name": "Alice", "email": "personal@example.com"},
+            second: {"name": "Alice", "email": "work@example.com"},
+            unknown: {"name": "Bob", "email": "bob@example.com"},
+        }
+        review = AsyncMock(return_value={})
+        agent = SimpleNamespace(review_code=review, send_ddl_notice=AsyncMock())
+        with (
+            patch.object(callback, "collect_build_changes", return_value=BuildChanges(commits, "")),
+            patch.object(callback, "resolve_commit_open_id", side_effect=["ou_alice", "ou_alice", ""]) as resolve,
+            patch.object(callback, "resolve_open_id") as legacy,
+            patch.object(callback, "ddl_notice_agent", agent),
+        ):
+            await callback.jenkins_start_callback(event)
+        self.assertEqual([call.args for call in resolve.call_args_list], [
+            ("org/repo", first), ("org/repo", second), ("org/repo", unknown),
+        ])
+        legacy.assert_not_called()
+        review.assert_awaited_once_with(event, {"ou_alice": [first, second]})
 
     def tearDown(self):
         callback._running_builds.clear()
