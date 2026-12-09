@@ -1,185 +1,125 @@
 import json
-import tempfile
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import patch
 
-from app.agents.devops.dependency_index import DependencyIndex, parse_scan_response
-from app.config import CodebaseConfig
+from claude_agent_sdk import ResultMessage
 
-
-def config(alias: str) -> CodebaseConfig:
-    return CodebaseConfig(
-        alias=alias,
-        jenkins_job_name=f"{alias}-job",
-        jenkins_url="https://jenkins.example.test",
-        jenkins_user="user",
-        jenkins_token="token",
-        project_path=f"/repos/{alias}",
-        git_branch="main",
-        semantics_hit_rule=f"{alias} service",
-    )
+from app.agents.devops import refresh_dependency_index as refresh
+from app.agents.devops.dependency_index import DependencyIndex
 
 
-def relation(consumer: str = "consumer", provider: str = "provider") -> dict:
-    return {
-        "consumer_alias": consumer,
-        "provider_alias": provider,
-        "interface_name": "OrderApi.create",
-        "protocol_or_usage": "OpenFeign HTTP",
-        "summary": "Create orders",
-        "evidence": ["src/OrderClient.java:12"],
-        "confidence": 0.9,
-    }
-
-
-class DependencyIndexTest(unittest.IsolatedAsyncioTestCase):
+class DependencyIndexTest(unittest.TestCase):
     def setUp(self):
-        self.sub_agent = SimpleNamespace(run=AsyncMock())
-        self.index = DependencyIndex(self.sub_agent)
-        self.configs = {"consumer": config("consumer"), "provider": config("provider")}
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "dependencies.json"
+        self.index = DependencyIndex(self.path)
+        self.aliases = {"frontend", "orders", "payments"}
 
-    async def test_rebuild_stores_valid_relation_and_queries_both_endpoints(self):
-        result = json.dumps({"relations": [relation()]})
-        self.sub_agent.run.side_effect = [result, json.dumps({"relations": []})]
+    def test_reads_only_direct_providers_from_latest_file(self):
+        self.path.write_text(json.dumps({
+            "frontend": ["frontend", "orders", "orders", "unknown"],
+            "orders": ["payments"],
+            "payments": [],
+        }))
 
-        await self.index.rebuild(self.configs)
+        self.assertEqual(self.index.providers_for("frontend", self.aliases), ["orders"])
+        self.assertEqual(self.index.providers_for("orders", self.aliases), ["payments"])
+        self.assertEqual(self.index.providers_for("payments", self.aliases), [])
 
-        self.assertEqual(len(self.index.relations_for("consumer")), 1)
-        self.assertEqual(len(self.index.relations_for("provider")), 1)
-        self.assertEqual(self.index.relations_for("consumer")[0].interface_name, "OrderApi.create")
-        first_call = self.sub_agent.run.await_args_list[0].kwargs
-        self.assertEqual(first_call["work_dir"], "/repos/consumer")
-        self.assertIn('"provider"', first_call["prompt"])
+        self.path.write_text('{"frontend": ["payments"]}')
+        self.assertEqual(self.index.providers_for("frontend", self.aliases), ["payments"])
 
-    async def test_rebuild_rejects_invalid_and_unrelated_relations(self):
-        invalid = relation(consumer="unknown")
-        self_dependency = relation(consumer="consumer", provider="consumer")
-        self.sub_agent.run.side_effect = [
-            json.dumps({"relations": [invalid, self_dependency]}),
-            json.dumps({"relations": []}),
-        ]
+    def test_reads_aliases_from_existing_v1_index(self):
+        self.path.write_text(json.dumps({
+            "schema_version": 1,
+            "aliases": ["frontend", "orders"],
+            "relations": [
+                {
+                    "consumer_alias": "frontend",
+                    "provider_alias": "orders",
+                    "interface_name": "OrderApi.create",
+                },
+            ],
+        }))
 
-        await self.index.rebuild(self.configs)
+        self.assertEqual(self.index.providers_for("frontend", self.aliases), ["orders"])
+        self.assertEqual(self.index.providers_for("orders", self.aliases), [])
 
-        self.assertEqual(self.index.relations_for("consumer"), [])
+    def test_missing_or_unreadable_index_yields_no_providers(self):
+        self.assertEqual(self.index.providers_for("frontend", self.aliases), [])
+        self.path.write_text("not json")
+        with self.assertLogs("app.agents.devops.dependency_index", level="WARNING"):
+            self.assertEqual(self.index.providers_for("frontend", self.aliases), [])
 
-    async def test_scan_failure_does_not_prevent_later_repositories(self):
-        self.sub_agent.run.side_effect = [
-            RuntimeError("unavailable"),
-            json.dumps({"relations": []}),
-        ]
 
-        await self.index.rebuild(self.configs)
-
-        self.assertEqual(self.sub_agent.run.await_count, 2)
-        self.assertEqual(self.index.relations_for("consumer"), [])
-
-    async def test_invalid_json_is_ignored(self):
-        self.sub_agent.run.side_effect = ["not json", json.dumps({"relations": []})]
-
-        await self.index.rebuild(self.configs)
-
-        self.assertEqual(self.sub_agent.run.await_count, 2)
-        self.assertEqual(self.index.relations_for("consumer"), [])
-
-    async def test_accepts_json_wrapped_in_fences_and_prose(self):
-        fenced = "扫描完成。\n```json\n" + json.dumps({"relations": [relation()]}) + "\n```\n以上。"
-        self.sub_agent.run.side_effect = [fenced, json.dumps({"relations": []})]
-
-        await self.index.rebuild(self.configs)
-
-        self.assertEqual(len(self.index.relations_for("provider")), 1)
-
-    async def test_truncates_prose_and_nested_braces_when_matching_json(self):
-        payload = {"relations": [relation()]}
-        payload["relations"][0]["summary"] = "Return {order} for user"
-        response = (
-            "分析结论如下，先看依赖：\n"
-            + json.dumps(payload, ensure_ascii=False)
-            + "\n以上是全部关系，未发现其他依赖。"
-        )
-        self.sub_agent.run.side_effect = [response, json.dumps({"relations": []})]
-
-        await self.index.rebuild(self.configs)
-
-        relations = self.index.relations_for("provider")
-        self.assertEqual(len(relations), 1)
-        self.assertEqual(relations[0].summary, "Return {order} for user")
-
-    async def test_skips_invalid_braces_before_the_real_object(self):
-        response = "{这不是 JSON} 中间说明 " + json.dumps({"relations": [relation()]})
-
-        result = parse_scan_response(response)
-
-        self.assertIsNotNone(result)
-        self.assertEqual(len(result.relations), 1)
-
-    async def test_prose_without_json_marks_scan_incomplete(self):
-        self.sub_agent.run.side_effect = ["no json", json.dumps({"relations": []})]
-
-        completed = await self.index.rebuild(self.configs)
-
-        self.assertFalse(completed)
-        self.assertEqual(self.index.relations_for("consumer"), [])
-
-    async def test_load_or_rebuild_persists_then_reuses_compatible_index(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "dependencies.json"
-            result = json.dumps({"relations": [relation()]})
-            self.sub_agent.run.side_effect = [result, json.dumps({"relations": []})]
-            first_index = DependencyIndex(self.sub_agent, path=path)
-
-            self.assertTrue(await first_index.load_or_rebuild(self.configs))
-            self.assertTrue(path.is_file())
-            self.assertEqual(json.loads(path.read_text())["schema_version"], 1)
-
-            second_agent = SimpleNamespace(run=AsyncMock())
-            second_index = DependencyIndex(second_agent, path=path)
-            self.assertTrue(await second_index.load_or_rebuild(self.configs))
-            second_agent.run.assert_not_awaited()
-            self.assertEqual(len(second_index.relations_for("provider")), 1)
-
-    async def test_partial_scan_is_saved_and_only_missing_alias_is_rescanned(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "dependencies.json"
-            self.sub_agent.run.side_effect = [
-                "no json",
-                json.dumps({"relations": []}),
-            ]
-            first_index = DependencyIndex(self.sub_agent, path=path)
-
-            self.assertFalse(await first_index.load_or_rebuild(self.configs))
-            snapshot = json.loads(path.read_text())
-            self.assertEqual(snapshot["scanned_aliases"], ["provider"])
-
-            resumed_agent = SimpleNamespace(
-                run=AsyncMock(return_value=json.dumps({"relations": [relation()]}))
+class RefreshDependencyIndexTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.path = self.root / "logs" / "dependencies.json"
+        configs = {
+            alias: SimpleNamespace(
+                project_path=self.root, semantics_hit_rule=f"{alias} service",
+                jenkins_token="not for the model",
             )
-            resumed_index = DependencyIndex(resumed_agent, path=path)
+            for alias in ("frontend", "orders")
+        }
+        self.enterContext(patch.object(refresh, "get_config", return_value={
+            "codebase_configs": configs,
+        }))
+        self.enterContext(patch.object(
+            refresh, "dependency_index", DependencyIndex(self.path),
+        ))
 
-            self.assertTrue(await resumed_index.load_or_rebuild(self.configs))
-            self.assertEqual(resumed_agent.run.await_count, 1)
-            self.assertEqual(len(resumed_index.relations_for("provider")), 1)
+    def mock_result(self, graph, *, is_error=False):
+        async def messages(**_):
+            yield ResultMessage(
+                subtype="error_during_execution" if is_error else "success",
+                duration_ms=1,
+                duration_api_ms=1,
+                is_error=is_error,
+                num_turns=1,
+                session_id="test",
+                structured_output=graph,
+            )
 
-    async def test_invalid_or_stale_file_is_rebuilt(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "dependencies.json"
-            path.write_text("not json")
-            self.sub_agent.run.side_effect = [
-                json.dumps({"relations": [relation()]}),
-                json.dumps({"relations": []}),
-            ]
-            index = DependencyIndex(self.sub_agent, path=path)
+        return patch.object(refresh, "query", side_effect=messages)
 
-            self.assertTrue(await index.load_or_rebuild(self.configs))
-            changed_configs = {**self.configs, "new": config("new")}
-            self.sub_agent.run.side_effect = [json.dumps({"relations": []})] * 3
+    async def test_runs_repository_skill_and_publishes_only_aliases(self):
+        graph = {"frontend": ["orders", "orders"], "orders": []}
+        with self.mock_result(graph) as query:
+            self.assertEqual(await refresh.refresh_dependency_index(), self.path)
 
-            self.assertTrue(await index.load_or_rebuild(changed_configs))
-            self.assertEqual(self.sub_agent.run.await_count, 5)
+        query.assert_called_once()
+        options = query.call_args.kwargs["options"]
+        self.assertEqual(options.skills, ["codebase-dependency-index"])
+        self.assertTrue(
+            (options.cwd / ".claude/skills/codebase-dependency-index/SKILL.md").is_file()
+        )
+        skill, catalog = query.call_args.kwargs["prompt"].split(" ", 1)
+        self.assertEqual(skill, "/codebase-dependency-index")
+        self.assertEqual(set(json.loads(catalog)[0]), {"alias", "project_path", "description"})
+        self.assertEqual(json.loads(self.path.read_text()), {
+            "frontend": ["orders"], "orders": [],
+        })
 
-    def test_rejects_non_positive_timeout(self):
-        with self.assertRaises(ValueError):
-            DependencyIndex(self.sub_agent, scan_timeout=0)
+    async def test_failed_or_incomplete_scan_preserves_previous_index(self):
+        self.path.parent.mkdir()
+        previous = '{"frontend": [], "orders": []}\n'
+        self.path.write_text(previous)
+
+        for graph, is_error in (
+            ({"frontend": ["orders"]}, False),
+            ({"frontend": ["unknown"], "orders": []}, False),
+            ({"frontend": [], "orders": []}, True),
+        ):
+            with self.subTest(graph=graph, is_error=is_error):
+                with self.mock_result(graph, is_error=is_error):
+                    with self.assertRaises((RuntimeError, ValueError)):
+                        await refresh.refresh_dependency_index()
+                self.assertEqual(self.path.read_text(), previous)

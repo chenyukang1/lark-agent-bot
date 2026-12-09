@@ -10,7 +10,7 @@ class BootstrapTest(unittest.TestCase):
         calls = MagicMock()
         names = (
             "load_dotenv", "setup_logging", "load_user_mapping",
-            "rebuild_dependency_index", "start_webhook_server", "get_lark_client",
+            "start_webhook_server", "get_lark_client",
             "P2ImMessageReceiveV1Handler",
             "P2ImChatAccessEventBotP2PChatEnteredV1Handler",
             "P2CardActionTriggerHandler",
@@ -32,10 +32,10 @@ class BootstrapTest(unittest.TestCase):
             bootstrap.main()
 
         self.assertEqual(
-            [call[0] for call in calls.mock_calls[:5]],
+            [call[0] for call in calls.mock_calls[:4]],
             [
                 "load_dotenv", "setup_logging", "load_user_mapping",
-                "rebuild_dependency_index", "start_webhook_server",
+                "start_webhook_server",
             ],
         )
         connection = mocks["get_lark_client"].return_value

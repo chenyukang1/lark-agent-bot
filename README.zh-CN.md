@@ -23,11 +23,16 @@ lark-agent-bot 提供了一种高效排查 CI/CD 问题的方式。
 
 重新构建的尝试及结果保存在 `BUILD_TRACKER_DB` 指定的 SQLite 数据库中（默认路径为 `logs/builds.sqlite3`）；机器人重启后会继续跟踪尚未完成的尝试。在容器中运行时，请将该数据库存放在持久化存储中。
 
-跨仓库排障依赖一份由 AI 扫描得到的工程依赖索引。索引缓存在 `DEPENDENCY_INDEX_PATH`
-指定的文件中（默认 `logs/dependency_index.json`），仅在文件缺失、格式无效或配置的工程别名
-发生变化时才会在启动阶段重建；删除该文件可强制重新扫描。索引及其指向的依赖仓库提交只是
-排查线索，不是定责证据：只有当构建报错与依赖仓库的实际改动相互印证时，才会给出跨仓库的
-提交人结论。
+跨仓库排障从 `DEPENDENCY_INDEX_PATH`（默认 `logs/dependency_index.json`）读取工程别名之间
+的直接依赖。需要更新时，在仓库根目录手动调用 [Claude 依赖索引 Skill](.claude/skills/codebase-dependency-index/SKILL.md)：
+
+```bash
+uv run python -m app.agents.devops.refresh_dependency_index
+```
+
+命令使用 Claude 凭据和 `codebase_configs.json` 中配置的本地代码库，校验通过后才替换索引，
+例如 `{"frontend": ["orders"], "orders": []}`。下次排障即读取新索引，无需重启；索引不可用时
+仍继续分析当前仓库。跨仓库归因仍需构建报错与依赖仓库的实际改动相互印证。
 
 如果 Webhook 可从外部访问，请设置 `WEBHOOK_TOKEN`，并配置 Jenkins 在调用两个构建事件端点时，通过 `X-Webhook-Token` 请求头发送相同的值。如果未设置此项，请在网络层限制 Webhook 的访问范围。
 

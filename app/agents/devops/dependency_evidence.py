@@ -9,7 +9,6 @@ for correlation with the Jenkins error log, never proof of causation.
 import logging
 from collections.abc import Mapping, Sequence
 
-from app.agents.devops.dependency_index import DependencyRelation
 from app.config import CodebaseConfig
 from app.tools.git import GitRepository
 
@@ -25,32 +24,22 @@ _DEFAULT_COMMIT_LIMIT = 20
 
 
 def collect_provider_evidence(
-    consumer_alias: str,
-    relations: Sequence[DependencyRelation],
+    provider_aliases: Sequence[str],
     configs: Mapping[str, CodebaseConfig],
     *,
     limit: int = _DEFAULT_COMMIT_LIMIT,
     timeout: float = 60,
 ) -> list[dict]:
-    """Return recent commits of direct providers consumed by ``consumer_alias``.
+    """Return recent commits from the supplied direct providers.
 
-    Incoming relations are ignored: only repositories this build calls can
-    explain its failure. A provider that cannot be read is reported as
-    unavailable instead of aborting the whole analysis.
+    A provider that cannot be read is reported as unavailable instead of
+    aborting the whole analysis.
     """
-    if not consumer_alias or limit < 1:
+    if limit < 1:
         return []
 
-    interfaces_by_provider: dict[str, set[str]] = {}
-    for relation in relations:
-        if relation.consumer_alias != consumer_alias:
-            continue
-        interfaces_by_provider.setdefault(relation.provider_alias, set()).add(
-            relation.interface_name
-        )
-
     evidence: list[dict] = []
-    for provider_alias in sorted(interfaces_by_provider):
+    for provider_alias in provider_aliases:
         config = configs.get(provider_alias)
         if config is None:
             continue
@@ -58,7 +47,6 @@ def collect_provider_evidence(
             "provider_alias": provider_alias,
             "provider_description": config.semantics_hit_rule,
             "branch": config.git_branch,
-            "interfaces": sorted(interfaces_by_provider[provider_alias]),
             "available": False,
             "commits": [],
         }

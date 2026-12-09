@@ -16,8 +16,8 @@ git提交范围为 {commit_range},
 构建错误日志为 {build_errors}\n\n
 服务器启动日志为 {server_errors}\n\n
 
-与当前仓库直接相关的跨仓库依赖线索为：
-{dependency_relations}
+当前仓库直接依赖的仓库别名：
+{provider_aliases}
 
 依赖仓库的近期提交（含改动文件和截断的 diff，属于候选证据，需与报错共同验证）：
 {cross_repo_commits}\n\n
@@ -77,27 +77,12 @@ class CodebaseAgent:
         repo = GitRepository(payload["project_path"], timeout=60)
         await asyncio.to_thread(repo.fetch)
         alias = payload.get("alias", "")
-        relations = (
-            getattr(self, "_dependency_index", dependency_index).relations_for(alias)
-            if alias
-            else []
-        )
-        dependency_relations = (
-            json.dumps(
-                [relation.model_dump(mode="json") for relation in relations],
-                ensure_ascii=False,
-            )
-            if relations
-            else "无可用跨仓库依赖线索。"
+        providers = await asyncio.to_thread(
+            self._dependency_index.providers_for, alias, self._configs.keys()
         )
         provider_evidence = (
-            await asyncio.to_thread(
-                collect_provider_evidence,
-                alias,
-                relations,
-                getattr(self, "_configs", {}),
-            )
-            if relations
+            await asyncio.to_thread(collect_provider_evidence, providers, self._configs)
+            if providers
             else []
         )
         cross_repo_commits = (
@@ -115,7 +100,11 @@ class CodebaseAgent:
             commits=json.dumps(payload.get("commits", []), ensure_ascii=False),
             build_errors=payload["build_errors"],
             server_errors=payload["server_errors"],
-            dependency_relations=dependency_relations,
+            provider_aliases=(
+                json.dumps(providers, ensure_ascii=False)
+                if providers
+                else "无可用跨仓库依赖线索。"
+            ),
             cross_repo_commits=cross_repo_commits,
         )
 

@@ -1,5 +1,8 @@
+import asyncio
 import logging
 import os
+import sys
+from pathlib import Path
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -9,6 +12,12 @@ from claude_agent_sdk import (
     ToolUseBlock,
     query,
 )
+from dotenv import load_dotenv
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if __name__ == "__main__" and not __package__:
+    # Running by file path puts the script directory, rather than the repo, on sys.path.
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from app.agents.subagents import BaseSubAgent
 
@@ -48,9 +57,7 @@ class ClaudeCodeAgent(BaseSubAgent):
             elif isinstance(message, ResultMessage):
                 logger.debug(f"Done: {message.subtype}")  # Final result
 
-    async def run_with_image(
-        self, work_dir: str, prompt: str, image_base64: str
-    ) -> str | None:
+    async def run_with_image(self, work_dir: str, prompt: str, image_base64: str) -> str | None:
 
         options = ClaudeAgentOptions(
             model="qwen-vl-max",
@@ -88,3 +95,37 @@ class ClaudeCodeAgent(BaseSubAgent):
                         logger.info(f"Claude tool being called: {block.name}")
             elif isinstance(message, ResultMessage):
                 logger.info(f"Done: {message.subtype}")  # Final result
+
+
+async def main() -> None:
+    load_dotenv(_REPO_ROOT / ".env")
+
+    options = ClaudeAgentOptions(
+        cwd=_REPO_ROOT,
+        tools=["Read", "Glob", "Grep", "Skill"],
+        allowed_tools=["Read", "Glob", "Grep"],
+        permission_mode="dontAsk",
+        setting_sources=["project"],
+        skills="all",
+        system_prompt="你是一个运维架构师",
+    )
+
+    result = None
+    async for message in query(
+        prompt="读取 pyproject.toml，概述当前项目的直接依赖。",
+        options=options,
+    ):
+        if isinstance(message, ResultMessage):
+            result = message
+
+    if result is None:
+        raise SystemExit("Claude 没有返回结果")
+    if result.is_error or result.subtype != "success":
+        raise SystemExit(result.result or f"Claude 查询失败: {result.subtype}")
+    if not result.result:
+        raise SystemExit("Claude 返回了空结果")
+    print(result.result)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

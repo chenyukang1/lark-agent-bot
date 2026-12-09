@@ -4,7 +4,6 @@ import unittest
 from pathlib import Path
 
 from app.agents.devops.dependency_evidence import collect_provider_evidence
-from app.agents.devops.dependency_index import DependencyRelation
 from app.config import CodebaseConfig
 
 
@@ -18,18 +17,6 @@ def config(alias: str, project_path: str) -> CodebaseConfig:
         project_path=project_path,
         git_branch="main",
         semantics_hit_rule=f"{alias} service",
-    )
-
-
-def relation(consumer: str = "frontend", provider: str = "backend") -> DependencyRelation:
-    return DependencyRelation(
-        consumer_alias=consumer,
-        provider_alias=provider,
-        interface_name="OrderApi.create",
-        protocol_or_usage="OpenFeign HTTP",
-        summary="Create orders",
-        evidence=("src/OrderClient.java:12",),
-        confidence=0.9,
     )
 
 
@@ -78,28 +65,20 @@ class DependencyEvidenceTest(unittest.TestCase):
         ).stdout
 
     def test_collects_provider_commit_author_and_files(self):
-        evidence = collect_provider_evidence("frontend", [relation()], self.configs)
+        evidence = collect_provider_evidence(["backend"], self.configs)
 
         self.assertEqual(len(evidence), 1)
         item = evidence[0]
         self.assertEqual(item["provider_alias"], "backend")
         self.assertTrue(item["available"])
-        self.assertEqual(item["interfaces"], ["OrderApi.create"])
         self.assertEqual(item["commits"][0]["author"], "Backend Dev")
         self.assertEqual(item["commits"][0]["email"], "backend@example.com")
         self.assertIn("src/OrderController.java", item["commits"][0]["files"])
         self.assertIn("OrderController", item["commits"][0]["diff"])
         self.assertFalse(item["commits"][0]["diff_truncated"])
 
-    def test_ignores_relations_in_the_other_direction(self):
-        incoming = relation(consumer="mobile", provider="frontend")
-
-        self.assertEqual(
-            collect_provider_evidence("frontend", [incoming], self.configs), []
-        )
-
     def test_unreadable_provider_is_reported_as_unavailable(self):
-        evidence = collect_provider_evidence("frontend", [relation()], {
+        evidence = collect_provider_evidence(["backend"], {
             "backend": config("backend", str(self.root / "missing")),
         })
 
@@ -117,6 +96,6 @@ class DependencyEvidenceTest(unittest.TestCase):
                 f"extra {index}",
             )
 
-        evidence = collect_provider_evidence("frontend", [relation()], self.configs, limit=2)
+        evidence = collect_provider_evidence(["backend"], self.configs, limit=2)
 
         self.assertEqual(len(evidence[0]["commits"]), 2)
