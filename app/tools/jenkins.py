@@ -26,9 +26,7 @@ class JenkinsClientPool:
         with self._lock:
             client = self._pool.get(alias)
             if client is None:
-                codebase_config: CodebaseConfig = get_config()["codebase_configs"][
-                    alias
-                ]
+                codebase_config: CodebaseConfig = get_config()["codebase_configs"][alias]
                 client = JenkinsClient(
                     codebase_config=codebase_config,
                 )
@@ -51,27 +49,18 @@ class JenkinsClient:
         return self._server.get_job_info(self._codebase_config.jenkins_job_name)
 
     def get_build_info(self, build_number: int) -> dict:
-        return self._server.get_build_info(
-            self._codebase_config.jenkins_job_name, build_number
-        )
+        return self._server.get_build_info(self._codebase_config.jenkins_job_name, build_number)
 
     def get_build_console_output(self, build_number: int) -> str:
-        return self._server.get_build_console_output(
-            self._codebase_config.jenkins_job_name, build_number
-        )
+        return self._server.get_build_console_output(self._codebase_config.jenkins_job_name, build_number)
 
     def trigger_jenkins_build(self) -> str:
         """使用指定别名的 Jenkins 配置触发一次构建。"""
         try:
             code_base_config = self._codebase_config
             queue_id = self.queue_build()
-            logger.info(
-                f"Jenkins 打包已触发: job={code_base_config.jenkins_job_name}, queue_id={queue_id}"
-            )
-            job_url = (
-                f"{code_base_config.jenkins_url.rstrip('/')}/job/"
-                f"{code_base_config.jenkins_job_name}/"
-            )
+            logger.info(f"Jenkins 打包已触发: job={code_base_config.jenkins_job_name}, queue_id={queue_id}")
+            job_url = f"{code_base_config.jenkins_url.rstrip('/')}/job/{code_base_config.jenkins_job_name}/"
             return (
                 f"已触发 Jenkins 打包任务【{code_base_config.jenkins_job_name}】\n"
                 f"队列 ID：{queue_id}\n"
@@ -80,9 +69,7 @@ class JenkinsClient:
         except JenkinsBuildBusyError as e:
             return f"触发 Jenkins 打包失败: {e}"
         except Exception as e:
-            logger.exception(
-                f"触发 Jenkins 打包失败: job={code_base_config.jenkins_job_name}"
-            )
+            logger.exception(f"触发 Jenkins 打包失败: job={code_base_config.jenkins_job_name}")
             return f"触发 Jenkins 打包失败: {e}"
 
     def queue_build(self) -> int:
@@ -94,12 +81,8 @@ class JenkinsClient:
             item = "job/" + "/job/".join(job_name.split("/"))
             # allBuilds also covers older concurrent builds and Pipelines waiting
             # without an executor; scanning executors or lastBuild would miss them.
-            status = self._server.get_info(
-                item, query="?tree=inQueue,allBuilds[number,building]"
-            )
-            if not isinstance(status.get("inQueue"), bool) or not isinstance(
-                status.get("allBuilds"), list
-            ):
+            status = self._server.get_info(item, query="?tree=inQueue,allBuilds[number,building]")
+            if not isinstance(status.get("inQueue"), bool) or not isinstance(status.get("allBuilds"), list):
                 raise JenkinsBuildException("无法确认 Jenkins 任务状态，已取消本次打包。")
             if status["inQueue"]:
                 raise JenkinsBuildBusyError(f"任务【{job_name}】已有打包任务在排队，请稍后重试。")
@@ -107,16 +90,12 @@ class JenkinsClient:
                 if not isinstance(build.get("building"), bool):
                     raise JenkinsBuildException("无法确认 Jenkins 构建状态，已取消本次打包。")
                 if build["building"]:
-                    raise JenkinsBuildBusyError(
-                        f"任务【{job_name}】的构建 #{build['number']} 正在执行，请稍后重试。"
-                    )
+                    raise JenkinsBuildBusyError(f"任务【{job_name}】的构建 #{build['number']} 正在执行，请稍后重试。")
             return self._server.build_job(job_name)
         finally:
             self._build_lock.release()
 
-    def wait_for_build_result(
-        self, queue_id: int, *, timeout: float = 21600, poll_interval: float = 5
-    ) -> dict:
+    def wait_for_build_result(self, queue_id: int, *, timeout: float = 21600, poll_interval: float = 5) -> dict:
         """Resolve a queued build and wait for its terminal Jenkins result."""
         deadline = time.monotonic() + timeout
         build_number = None
@@ -158,7 +137,8 @@ class JenkinsClient:
             job_info = self.get_job_info()
             last_failed_build = job_info.get("lastFailedBuild")
             if not last_failed_build:
-                raise JenkinsBuildException(f"{job_name} 当前没有失败构建记录")
+                logger.exception(f"{job_name} 当前没有失败构建记录")
+                return f"{job_name} 当前没有失败构建记录"
 
             failed_build_number = last_failed_build["number"]
             return self.get_failed_build_info(failed_build_number)
@@ -171,9 +151,9 @@ class JenkinsClient:
         """Read the exact failed build that produced a webhook event."""
         build_info = self.get_build_info(build_number)
         if build_info.get("result") != "FAILURE":
-            raise JenkinsBuildException(
-                f"构建 #{build_number} 的状态不是 FAILURE: {build_info.get('result')}"
-            )
+            logger.exception(f"构建 #{build_number} 的状态不是 FAILURE: {build_info.get('result')}")
+            return f"构建 #{build_number} 的状态不是 FAILURE: {build_info.get('result')}"
+
         console_log = self.get_build_console_output(build_number)
         change_sets = [build_info.get("changeSet") or {}, *(build_info.get("changeSets") or [])]
         payload = {
@@ -197,9 +177,7 @@ class JenkinsClient:
             payload["github_repository"] = self._codebase_config.github_repository
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
-    def extract_jenkins_build_errors(
-        self, console_log: str, max_lines: int = 60
-    ) -> str:
+    def extract_jenkins_build_errors(self, console_log: str, max_lines: int = 60) -> str:
         """从 Jenkins 控制台日志中提取编译失败、测试失败、Maven 报错等关键行。"""
         if not console_log.strip():
             return "控制台日志为空，无法提取错误片段。"
