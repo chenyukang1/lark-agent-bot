@@ -72,41 +72,49 @@ class CodebaseAgent:
         repo = GitRepository(payload["project_path"], timeout=60)
         await asyncio.to_thread(repo.fetch)
 
-        github_repository = payload.get("github_repository")
-        commits = payload.get("commits", [])
-        prompt = ANALYSIS_PROMPT.format(
-            jenkins_job_name=payload["jenkins_job_name"],
-            build_number=payload["build_number"],
-            build_url=payload["build_url"],
-            duration_ms=payload["duration_ms"],
-            commit_range=payload["commit_range"],
-            commits=json.dumps(commits, ensure_ascii=False),
-            build_errors=payload["build_errors"],
-            server_errors=payload["server_errors"],
-            metadata_format=GITHUB_METADATA if github_repository else LEGACY_METADATA,
-        )
-
         content = await self._sub_agent.run(
-            work_dir=payload["project_path"], prompt=prompt, system_prompt=SYSTEM_PROMPT
+            work_dir=payload["project_path"],
+            prompt=build_analysis_prompt(payload),
+            system_prompt=SYSTEM_PROMPT,
         )
-        # 按报告首标题裁掉模型额外输出的引导语，保留正文和末尾元数据。
-        report_start = content.find("## 🚨 Jenkins构建信息")
-        if report_start >= 0:
-            content = content[report_start:]
-        if not github_repository:
-            return content
+        return await format_build_report(payload, content)
 
-        tags = list(METADATA_TAG.finditer(content))
-        report = METADATA_TAG.sub("", content).strip()
-        if len(tags) != 1 or content[tags[0].end() :].strip():
-            return GitHubBuildReport(report)
-        try:
-            metadata = json.loads(tags[0][1])
-        except json.JSONDecodeError:
-            return GitHubBuildReport(report)
-        sha = metadata.get("commit_sha") if isinstance(metadata, dict) else None
-        change_set_shas = {item["id"].lower() for item in commits}
-        if not isinstance(sha, str) or sha.lower() not in change_set_shas:
-            return GitHubBuildReport(report)
-        open_id = await asyncio.to_thread(resolve_commit_open_id, github_repository, sha.lower())
-        return GitHubBuildReport(report, open_id)
+
+def build_analysis_prompt(payload: dict, *, logs_via_mcp: bool = False) -> str:
+    return ANALYSIS_PROMPT.format(
+        jenkins_job_name=payload["jenkins_job_name"],
+        build_number=payload["build_number"],
+        build_url=payload["build_url"],
+        duration_ms=payload["duration_ms"],
+        commit_range=payload["commit_range"],
+        commits=json.dumps(payload.get("commits", []), ensure_ascii=False),
+        build_errors="调用 Jenkins MCP 读取控制台，定位与失败相关的日志。" if logs_via_mcp else payload["build_errors"],
+        server_errors="按需从同一控制台日志查找启动异常。" if logs_via_mcp else payload["server_errors"],
+        metadata_format=GITHUB_METADATA if payload.get("github_repository") else LEGACY_METADATA,
+    )
+
+
+async def format_build_report(payload: dict, content: str) -> str | GitHubBuildReport:
+    github_repository = payload.get("github_repository")
+    commits = payload.get("commits", [])
+    # 按报告首标题裁掉模型额外输出的引导语，保留正文和末尾元数据。
+    report_start = content.find("## 🚨 Jenkins构建信息")
+    if report_start >= 0:
+        content = content[report_start:]
+    if not github_repository:
+        return content
+
+    tags = list(METADATA_TAG.finditer(content))
+    report = METADATA_TAG.sub("", content).strip()
+    if len(tags) != 1 or content[tags[0].end() :].strip():
+        return GitHubBuildReport(report)
+    try:
+        metadata = json.loads(tags[0][1])
+    except json.JSONDecodeError:
+        return GitHubBuildReport(report)
+    sha = metadata.get("commit_sha") if isinstance(metadata, dict) else None
+    change_set_shas = {item["id"].lower() for item in commits}
+    if not isinstance(sha, str) or sha.lower() not in change_set_shas:
+        return GitHubBuildReport(report)
+    open_id = await asyncio.to_thread(resolve_commit_open_id, github_repository, sha.lower())
+    return GitHubBuildReport(report, open_id)

@@ -149,12 +149,21 @@ class JenkinsClient:
 
     def get_failed_build_info(self, build_number: int) -> str:
         """Read the exact failed build that produced a webhook event."""
+        payload = self.get_failed_build_metadata(build_number)
+        if isinstance(payload, str):
+            return payload
+        console_log = self.get_build_console_output(build_number)
+        payload["build_errors"] = self.extract_jenkins_build_errors(console_log)
+        payload["server_errors"] = self.extract_server_startup_errors(console_log)
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+
+    def get_failed_build_metadata(self, build_number: int) -> dict | str:
+        """Read build identity and changeSets without downloading console output."""
         build_info = self.get_build_info(build_number)
         if build_info.get("result") != "FAILURE":
             logger.exception(f"构建 #{build_number} 的状态不是 FAILURE: {build_info.get('result')}")
             return f"构建 #{build_number} 的状态不是 FAILURE: {build_info.get('result')}"
 
-        console_log = self.get_build_console_output(build_number)
         change_sets = [build_info.get("changeSet") or {}, *(build_info.get("changeSets") or [])]
         payload = {
             "jenkins_job_name": self._codebase_config.jenkins_job_name,
@@ -168,14 +177,12 @@ class JenkinsClient:
                 for item in changes.get("items", [])
                 if item.get("commitId")
             ],
-            "build_errors": self.extract_jenkins_build_errors(console_log),
-            "server_errors": self.extract_server_startup_errors(console_log),
             "project_path": self._codebase_config.project_path,
             "git_branch": self._codebase_config.git_branch,
         }
         if self._codebase_config.github_repository:
             payload["github_repository"] = self._codebase_config.github_repository
-        return json.dumps(payload, ensure_ascii=False, indent=2)
+        return payload
 
     def extract_jenkins_build_errors(self, console_log: str, max_lines: int = 60) -> str:
         """从 Jenkins 控制台日志中提取编译失败、测试失败、Maven 报错等关键行。"""

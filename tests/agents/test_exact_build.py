@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.agents.devops.v2.agent import DevopsAgentV2
 from app.config import CodebaseConfig
-from app.tools.jenkins import JenkinsBuildException, JenkinsClient
+from app.tools.jenkins import JenkinsClient
 
 
 class ExactBuildTest(unittest.IsolatedAsyncioTestCase):
@@ -28,7 +28,7 @@ class ExactBuildTest(unittest.IsolatedAsyncioTestCase):
             '{"build_number": 41}'
         )
 
-    async def test_jenkins_rejects_non_failed_build(self):
+    async def test_jenkins_reports_non_failed_build_without_reading_console(self):
         config = CodebaseConfig(
             alias="stage", jenkins_job_name="job", jenkins_url="https://example.com",
             jenkins_user="user", jenkins_token="token", project_path="/tmp/repo",
@@ -37,8 +37,7 @@ class ExactBuildTest(unittest.IsolatedAsyncioTestCase):
         with patch("app.tools.jenkins.jenkins.Jenkins") as factory:
             factory.return_value.get_build_info.return_value = {"result": "SUCCESS"}
             client = JenkinsClient(config)
-            with self.assertRaises(JenkinsBuildException):
-                client.get_failed_build_info(41)
+            self.assertEqual(client.get_failed_build_info(41), "构建 #41 的状态不是 FAILURE: SUCCESS")
             factory.return_value.get_build_console_output.assert_not_called()
 
     async def test_jenkins_payload_uses_requested_build_and_its_changes(self):
