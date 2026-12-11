@@ -39,8 +39,8 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
                 history[session] = []
             if payload["source"] == "jenkins":
                 history[session].append("tool evidence omitted in report")
-                return session, "构建报告"
-            return session, " / ".join(history[session]) or "日常问答"
+                return session, "构建报告", None
+            return session, " / ".join(history[session]) or "日常问答", None
 
         agent = SimpleNamespace(run=AsyncMock(side_effect=claude_run))
         runner = ConversationTurns(self.store, agent)
@@ -114,7 +114,9 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
             return client
 
         with patch("app.agents.devops.v2.claude_session.ClaudeSDKClient", side_effect=make_client):
-            self.assertEqual(await agent.run("group", None, {"text": "first"}), (session, "answer"))
+            self.assertEqual(
+                await agent.run("group", None, {"text": "first"}), (session, "answer", None)
+            )
             with self.assertRaises(SessionUnavailable):
                 await agent.run("group", session, {"text": "second"})
             transcript = self.root / "claude" / "projects" / "folder" / f"{session}.jsonl"
@@ -125,6 +127,73 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen[0].cwd, seen[1].cwd)
         self.assertEqual(seen[1].resume, session)
         self.assertEqual(seen[1].tools, [])
+
+    def test_package_command_is_explicit_and_unknown_alias_is_rejected(self):
+        configs = {"api": SimpleNamespace(alias="api", jenkins_job_name="API")}
+        with patch(
+            "app.lark.conversation.get_config",
+            return_value={"codebase_configs": configs},
+        ):
+            self.assertEqual(ConversationTurns._package_request("/build api"), ("api", "api"))
+            self.assertEqual(ConversationTurns._package_request("/打包 API"), ("API", "api"))
+            self.assertEqual(ConversationTurns._package_request("/build missing"), ("missing", None))
+            self.assertEqual(ConversationTurns._package_request("帮我打包 api"), ("", None))
+
+    async def test_unknown_package_alias_answers_without_running_claude(self):
+        agent = SimpleNamespace(run=AsyncMock())
+        runner = ConversationTurns(self.store, agent)
+        configs = {"api": SimpleNamespace(alias="api", jenkins_job_name="API")}
+        with (
+            patch(
+                "app.lark.conversation.get_config",
+                return_value={"codebase_configs": configs},
+            ),
+            patch.object(ConversationTurns, "_send_card", side_effect=lambda event: "card"),
+            patch.object(ConversationTurns, "_deliver") as deliver,
+        ):
+            event = SessionEvent("bot", "chat_id", "group", "pkg", "alice", "text", "/build missing")
+            self.store.enqueue(event)
+            row = self.store.claim()
+            await runner.process(row)
+
+        agent.run.assert_not_called()
+        result = deliver.call_args.args[2]
+        self.assertTrue(result["failed"])
+        self.assertIn("missing", result["text"])
+
+    async def test_bound_build_report_becomes_troubleshoot_result(self):
+        bound = {
+            "build": {"alias": "api", "job": "API", "number": 842, "commits": []},
+            "report": {
+                "jenkins_job_name": "API", "build_number": 842,
+                "build_url": "https://jenkins.invalid/842", "duration_ms": 0,
+                "commit_range": "", "commits": [],
+            },
+        }
+        agent = SimpleNamespace(run=AsyncMock(return_value=(
+            str(uuid4()),
+            "## 🚨 Jenkins构建信息\n- **Job / 构建号**：API #842\n\n修复建议",
+            bound,
+        )))
+        runner = ConversationTurns(self.store, agent)
+        with (
+            patch.object(ConversationTurns, "_send_card", side_effect=lambda event: "card"),
+            patch.object(ConversationTurns, "_deliver") as deliver,
+        ):
+            event = SessionEvent("bot", "chat_id", "group", "chat", "alice", "text", "API 为什么构建失败了")
+            self.store.enqueue(event)
+            row = self.store.claim()
+            await runner.process(row)
+
+        result = deliver.call_args.args[2]
+        self.assertTrue(result["report"])
+        self.assertEqual(
+            (result["intent"], result["alias"], result["number"]),
+            ("troubleshoot", "api", 842),
+        )
+        self.assertNotIn("build", agent.run.call_args.args[2])
+        follow = SessionEvent("bot", "chat_id", "group", "follow", "bob", "text", "继续", ("chat",))
+        self.assertEqual(self.store.reply_build(follow), bound["build"])
 
     async def test_feishu_and_webhook_choose_same_private_or_group_key(self):
         queue = MagicMock()

@@ -65,14 +65,6 @@ def get_config() -> dict:
     }
 
 
-def get_semantics_hit_rule_prompt() -> str:
-    prompt = ""
-    for codebase_config in get_config()["codebase_configs"].values():
-        prompt += f"如果用户输入 {codebase_config.semantics_hit_rule}，则输出 {codebase_config.alias}\n"
-    prompt += "如果用户输入不命中任何语义命中规则，则输出空字符串"
-    return prompt
-
-
 def resolve_codebase(job_name: str) -> CodebaseConfig:
     configs = get_config()["codebase_configs"]
     if job_name in configs:

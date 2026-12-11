@@ -1,33 +1,12 @@
 import json
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
-from app.agents.devops.v2.agent import DevopsAgentV2
 from app.config import CodebaseConfig
 from app.tools.jenkins import JenkinsClient
 
 
 class ExactBuildTest(unittest.IsolatedAsyncioTestCase):
-    async def test_agent_analyzes_requested_build_without_routing(self):
-        agent = DevopsAgentV2.__new__(DevopsAgentV2)
-        agent.codebase_agent = MagicMock()
-        agent.codebase_agent.codebase_analysis = AsyncMock(return_value="report")
-        client = MagicMock()
-        client.get_failed_build_info.return_value = '{"build_number": 41}'
-        progress = MagicMock()
-
-        with patch(
-            "app.agents.devops.v2.agent.JENKINS_CLIENT_POOL"
-        ) as pool:
-            pool.get_jenkins_client.return_value = client
-            decision, report = await agent.analyze_failed_build("stage", 41, progress)
-
-        self.assertEqual((decision.intent, decision.alias, report), ("troubleshoot", "stage", "report"))
-        client.get_failed_build_info.assert_called_once_with(41)
-        agent.codebase_agent.codebase_analysis.assert_awaited_once_with(
-            '{"build_number": 41}'
-        )
-
     async def test_jenkins_reports_non_failed_build_without_reading_console(self):
         config = CodebaseConfig(
             alias="stage", jenkins_job_name="job", jenkins_url="https://example.com",

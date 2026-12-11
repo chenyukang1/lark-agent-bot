@@ -19,7 +19,9 @@
 1. 群消息、私聊消息和 Jenkins 事件由 V2 统一投递到持久化队列。每个会话按入队顺序执行，一个会话同时只运行一轮，不同会话可以并行。
 2. 第一次运行时，从 Claude SDK 的 `ResultMessage.session_id` 取得会话 ID，在 SQLite 中保存会话键与该 ID 的映射。下一轮用 `ClaudeAgentOptions(resume=session_id)` 恢复，只发送本轮输入和发言人信息。
 3. Jenkins 事件包含项目、Job 和确切的构建号。应用加载构建元数据与 changeSet，Claude 按需调用只读 MCP 工具 `jenkins_console` 看日志尾部、按行号读取或按字面关键词搜索，然后结合 Git 证据分析。工具只读取本轮绑定的构建，同一轮重复调用会复用首次获取的日志。报告卡片绑定该次构建，回复旧卡片时仍以卡片指向的构建为准。
-4. 每个会话使用固定的 Claude 工作目录。原会话需要访问不同仓库时，由应用根据本轮的项目与版本提供所需证据。SQLite 和 Claude SDK 的会话文件都放在持久卷上。会话文件丢失时，明确提示原调查记录无法恢复。
+4. 聊天消息不再经过单独的意图分类。Claude 直接收到用户输入，需要 Jenkins 证据时调用只读工具 `jenkins`：`projects` 列出项目别名与描述，`latest_failure` 解析项目并绑定其最近一次失败构建，`build` 读取指定构建号，`log` 返回控制台错误片段。绑定后本轮的仓库工具会限制在该构建的 changeSet 内；报告格式指令随绑定结果返回，因此聊天中也能生成与 webhook 一致的报告并定位提交人。
+5. 触发打包是唯一的写操作，只接受显式命令 `/build <alias>`（也接受 `/rebuild`、`/打包` 和 Jenkins Job 名）。无法识别的别名不会触发构建，也不会交给模型猜测。Claude 没有触发构建的工具。
+6. 每个会话使用固定的 Claude 工作目录。原会话需要访问不同仓库时，由应用根据本轮的项目与版本提供所需证据。SQLite 和 Claude SDK 的会话文件都放在持久卷上。会话文件丢失时，明确提示原调查记录无法恢复。
 
 Claude SDK 的 ID 是恢复会话的索引，实际对话记录保存在 SDK 的会话文件中。参见 [Claude SDK 会话恢复示例](https://platform.claude.com/cookbook/claude-agent-sdk-04-migrating-from-openai-agents-sdk)。
 

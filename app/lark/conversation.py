@@ -11,7 +11,7 @@ from threading import Lock
 
 from lark_oapi.api.im.v1 import GetImageRequest
 
-from app.agents.devops.router import DevopsRouter, DevopsRouterDecision
+from app.agents.devops.router import DevopsRouterDecision
 from app.agents.devops.v2.claude_session import ClaudeSession, SessionUnavailable
 from app.agents.devops.v2.session_queue import SessionEvent, SessionQueue, SessionStore
 from app.agents.devops.v2.specialists.codebase import (
@@ -29,6 +29,9 @@ from app.tools.git import GitRepository
 
 logger = logging.getLogger(__name__)
 _queue_lock = Lock()
+
+_REPORT_HEADER = "## 🚨 Jenkins构建信息"
+_PACKAGE_COMMAND = re.compile(r"^\s*/(?:build|rebuild|打包)\s+(\S+)\s*$", re.IGNORECASE)
 
 
 def bot_id() -> str:
@@ -87,12 +90,15 @@ class ConversationTurns:
             text = await self._message_text(event)
             payload["text"] = text
             if event.kind == "text":
-                route = await asyncio.to_thread(self._route_current, text)
-                if route.intent == "troubleshoot" and route.alias and build is None:
-                    report, build = await self._load_build(route.alias)
-                elif route.intent == "package" and route.alias:
+                name, alias = self._package_request(text)
+                if name and alias is None:
+                    available = "、".join(get_config()["codebase_configs"])
+                    return self.store.session(event.conversation), self._result(
+                        f"未找到项目 `{name}`，可选项目：{available}", failed=True
+                    )
+                if alias:
                     self.store.action(row["id"], "submitting")
-                    client = JENKINS_CLIENT_POOL.get_jenkins_client(route.alias)
+                    client = JENKINS_CLIENT_POOL.get_jenkins_client(alias)
                     action = await asyncio.to_thread(client.trigger_jenkins_build)
                     self.store.action(row["id"], action)
         if build:
@@ -107,7 +113,9 @@ class ConversationTurns:
 
         session_id = self.store.session(event.conversation)
         try:
-            resumed_id, answer = await self.claude.run(event.conversation, session_id, payload)
+            resumed_id, answer, bound = await self.claude.run(
+                event.conversation, session_id, payload
+            )
         except Exception:
             if action:
                 logger.exception("打包结果无法写入 Claude 会话: turn=%s", row["id"])
@@ -117,17 +125,13 @@ class ConversationTurns:
         if action:
             result = self._result(action, intent="package", failed=not action.startswith("已触发"))
         elif build and isinstance(report, dict):
-            formatted = await format_build_report(report, answer)
-            result = self._result(
-                formatted.content if isinstance(formatted, GitHubBuildReport) else formatted,
-                intent="troubleshoot",
-                alias=build["alias"],
-                number=build["number"],
-                author=formatted.author_open_id if isinstance(formatted, GitHubBuildReport) else None,
-                report=True,
-            )
+            result = self._report_result(await format_build_report(report, answer), build)
         elif isinstance(report, str):
             result = self._result(report, intent="troubleshoot", failed=True)
+        elif bound and _REPORT_HEADER in answer:
+            build = bound["build"]
+            self.store.build(row["id"], build)
+            result = self._report_result(await format_build_report(bound["report"], answer), build)
         else:
             result = self._result(
                 METADATA_TAG.sub("", answer).strip(), intent="troubleshoot" if build else "general_qa"
@@ -135,8 +139,29 @@ class ConversationTurns:
         return resumed_id, result
 
     @staticmethod
-    def _route_current(text: str) -> DevopsRouterDecision:
-        return DevopsRouter().route(text)
+    def _package_request(text: str) -> tuple[str, str | None]:
+        """Parse an explicit packaging command; unknown names never trigger a build."""
+        match = _PACKAGE_COMMAND.match(text)
+        if not match:
+            return "", None
+        name = match.group(1)
+        for alias, config in get_config()["codebase_configs"].items():
+            if name in (alias, config.jenkins_job_name):
+                return name, alias
+        return name, None
+
+    @staticmethod
+    def _report_result(formatted, build: dict) -> dict:
+        content = formatted.content if isinstance(formatted, GitHubBuildReport) else formatted
+        author = formatted.author_open_id if isinstance(formatted, GitHubBuildReport) else None
+        return ConversationTurns._result(
+            content,
+            intent="troubleshoot",
+            alias=build["alias"],
+            number=build["number"],
+            author=author,
+            report=True,
+        )
 
     @staticmethod
     async def _load_build(alias: str, number: int | None = None) -> tuple[dict | str, dict | None]:
