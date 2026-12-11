@@ -3,16 +3,11 @@ import logging
 import os
 from collections import OrderedDict
 
-import lark_oapi
-
-from app.agents import ddl_notice_agent, devopsAgentV2
+from app.agents import ddl_notice_agent
+from app.agents.devops.v2.session_queue import SessionEvent
 from app.config import resolve_codebase
 from app.lark import get_lark_client
-from app.lark.handlers import handle_agent_output
-from app.lark.model import (
-    SendAlarmCardPayload,
-    UpdateAlarmCardPayload,
-)
+from app.lark.conversation import bot_id, get_session_queue
 from app.lark.users import resolve_commit_open_id, resolve_open_id
 from app.model import JenkinsBuildEvent
 from app.tools import collect_build_changes
@@ -33,71 +28,18 @@ async def jenkins_failure_callback(event: JenkinsBuildEvent) -> None:
         logger.error("NOTIFY_CHAT_ID 未配置，无法发送飞书通知")
         return
 
-    receive_id_type = "open_id" if notify_chat_id.startswith("ou_") else "chat_id"
-    intro = (
-        f"收到 Jenkins 构建失败通知\n"
-        f"- Job: {event.job_name}\n"
-        f"- 构建号: #{event.build_number}\n"
-        f"- 状态: 构建失败\n"
-        f"正在分析中..."
-    )
+    receive_type = "open_id" if notify_chat_id.startswith("ou_") else "chat_id"
+    config = event.codebase_confg or resolve_codebase(event.job_name)
 
-    lark_client = get_lark_client()
-    create_message_resp = lark_client.send_alarm_card(
-        SendAlarmCardPayload(
-            receive_id_type=receive_id_type,
-            receive_id=notify_chat_id,
-            report_content=intro,
-        ),
-    )
-    response_data = create_message_resp.data
-    if response_data is None:
-        lark_oapi.logger.error("飞书告警卡片发送失败：响应数据为空")
-        return
+    def enqueue() -> None:
+        get_session_queue().enqueue(SessionEvent(
+            bot=bot_id(), receive_type=receive_type, receive_id=notify_chat_id,
+            event_id=f"jenkins:{config.alias}:{config.jenkins_job_name}:{event.build_number}",
+            actor="Jenkins", kind="jenkins", content=config.jenkins_job_name,
+            alias=config.alias, build_number=event.build_number,
+        ))
 
-    card_message_id = response_data.message_id
-
-    alias = resolve_codebase(event.job_name).alias
-    task = asyncio.create_task(
-        devopsAgentV2.analyze_failed_build(
-            alias,
-            event.build_number,
-            lambda t: lark_client.update_alarm_card(
-                UpdateAlarmCardPayload(
-                    message_id=card_message_id,
-                    report_type="processing",
-                    report_content=t,
-                ),
-            ),
-        )
-    )
-    task.add_done_callback(
-        lambda t: _finish_failure_analysis(
-            t, card_message_id, receive_id_type, notify_chat_id,
-            event.build_number,
-        )
-    )
-
-
-def _finish_failure_analysis(
-    task: asyncio.Task, message_id: str, receive_id_type: str, receive_id: str,
-    source_build_number: int,
-) -> None:
-    try:
-        handle_agent_output(
-            message_id, receive_id_type, receive_id, task.result(),
-            source_build_number=source_build_number,
-        )
-    except Exception:
-        logger.exception("Jenkins 构建失败分析异常: message_id=%s", message_id)
-        get_lark_client().update_alarm_card(
-            UpdateAlarmCardPayload(
-                message_id=message_id,
-                report_type="troubleshoot",
-                report_content="构建分析失败，请查看服务日志后重试。",
-                status="failed",
-            )
-        )
+    await asyncio.to_thread(enqueue)
 
 
 async def jenkins_start_callback(event: JenkinsBuildEvent) -> None:

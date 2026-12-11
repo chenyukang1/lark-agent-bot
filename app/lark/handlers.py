@@ -9,7 +9,6 @@ from typing import Literal
 
 import lark_oapi as lark
 from lark_oapi.api.im.v1 import (
-    GetImageRequest,
     P2ImChatAccessEventBotP2pChatEnteredV1,
     P2ImMessageReceiveV1,
 )
@@ -18,9 +17,10 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
     P2CardActionTriggerResponse,
 )
 
-from app.agents import devopsAgentV2
 from app.agents.devops.router import DevopsRouterDecision
 from app.agents.devops.v2.specialists.codebase import GitHubBuildReport
+from app.lark.conversation import bot_id, get_session_queue
+from app.agents.devops.v2.session_queue import SessionEvent
 from app.lark.model import (
     SendAlarmCardPayload,
     SendMessagePayload,
@@ -48,167 +48,38 @@ class AgentOutputResult:
 
 
 class P2ImMessageReceiveV1Handler:
-    def __init__(self) -> None:
-        self._lark_client = get_lark_client()
-        self.devops_agent = devopsAgentV2
-
     def handle(self, data: P2ImMessageReceiveV1) -> None:
-        if data.event is None:
+        event = data.event
+        if not event or not event.message or not event.sender or not event.sender.sender_id:
+            return
+        message = event.message
+        actor = event.sender.sender_id.open_id
+        group = message.chat_type == "group"
+        receive_type = "chat_id" if group else "open_id"
+        receive_id = message.chat_id if group else actor
+        if not actor or not receive_id or not message.message_id:
+            return
+        if event.sender.sender_type not in (None, "user"):
             return
 
-        if data.event.message is None:
+        kind = message.message_type
+        if kind not in ("text", "image"):
+            return
+        try:
+            value = json.loads(message.content)["text" if kind == "text" else "image_key"]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("empty message")
+        except (ValueError, KeyError, TypeError):
+            logger.warning("无法解析飞书消息: message_id=%s", message.message_id)
             return
 
-        if data.event.message.message_type == "text":
-            chat_type = data.event.message.chat_type
-            chat_id = data.event.message.chat_id
-            open_id = data.event.sender.sender_id.open_id  # type: ignore
-            lark.logger.debug(f"open_id: {open_id}")
-
-            receive_id_type = "chat_id" if chat_type == "group" else "open_id"
-            receive_id = chat_id if chat_type == "group" else open_id
-
-            try:
-                text_content = json.loads(data.event.message.content)["text"]
-            except Exception as e:
-                lark.logger.error(f"文本消息解析失败, error: {e}")
-                self._lark_client.send_message(
-                    SendMessagePayload(
-                        receive_id_type=receive_id_type,
-                        receive_id=receive_id,
-                        msg_type="text",
-                        content=json.dumps({"text": "文本消息解析失败"}),
-                    ),
-                )
-                return
-
-            send_alarm_card_payload = SendAlarmCardPayload(
-                receive_id_type=receive_id_type,
-                receive_id=receive_id,
-                report_content="收到故障分析任务，正在分析中...",
-            )
-            create_message_resp = self._lark_client.send_alarm_card(
-                send_alarm_card_payload
-            )
-            card_message_id = create_message_resp.data.message_id  # type: ignore
-
-            agent_task = asyncio.create_task(
-                self.devops_agent.handle_user_query(
-                    chat_id,
-                    open_id,
-                    user_input=text_content,
-                    card_callback=lambda t: self._lark_client.update_alarm_card(
-                        UpdateAlarmCardPayload(
-                            message_id=card_message_id,
-                            report_type="processing",
-                            report_content=t,
-                        ),
-                    ),
-                )
-            )
-
-            agent_task.add_done_callback(
-                lambda t: handle_agent_output(
-                    card_message_id,
-                    receive_id_type,
-                    receive_id,
-                    t.result(),
-                )
-            )
-        elif data.event.message.message_type == "image":
-            chat_type = data.event.message.chat_type
-            chat_id = data.event.message.chat_id
-            open_id = data.event.sender.sender_id.open_id  # type: ignore
-
-            receive_id_type = "chat_id" if chat_type == "group" else "open_id"
-            receive_id = chat_id if chat_type == "group" else open_id
-
-            try:
-                image_key = json.loads(data.event.message.content)["image_key"]
-                image_bytes = self.download_image(image_key=image_key)
-            except (json.JSONDecodeError, KeyError, TypeError) as e:
-                lark.logger.error(f"图片消息解析失败, error: {e}")
-                self._lark_client.send_message(
-                    SendMessagePayload(
-                        receive_id_type=receive_id_type,
-                        receive_id=receive_id,
-                        msg_type="text",
-                        content=json.dumps(
-                            {
-                                "text": "图片消息解析失败\nparse image message failed, image key not found"
-                            }
-                        ),
-                    ),
-                )
-                return
-            except Exception as e:
-                lark.logger.exception("图片下载失败")
-                self._lark_client.send_message(
-                    SendMessagePayload(
-                        receive_id_type=receive_id_type,
-                        receive_id=receive_id,
-                        msg_type="text",
-                        content=json.dumps({"text": f"图片下载失败: {e}"}),
-                    ),
-                )
-                return
-
-            send_alarm_card_payload = SendAlarmCardPayload(
-                receive_id_type=receive_id_type,
-                receive_id=receive_id,
-                report_content="收到图片故障分析任务，正在识别图片内容...",
-            )
-            create_message_resp = self._lark_client.send_alarm_card(
-                send_alarm_card_payload
-            )
-            card_message_id = create_message_resp.data.message_id  # type: ignore
-
-            agent_task = asyncio.create_task(
-                self.devops_agent.handle_image_query(
-                    chat_id,
-                    open_id,
-                    image_bytes,
-                    card_callback=lambda t: self._lark_client.update_alarm_card(
-                        UpdateAlarmCardPayload(
-                            message_id=card_message_id,
-                            report_type="processing",
-                            report_content=t,
-                        ),
-                    ),
-                )
-            )
-            agent_task.add_done_callback(
-                lambda t: handle_agent_output(
-                    card_message_id,
-                    receive_id_type,
-                    receive_id,
-                    t.result(),
-                )
-            )
-        else:
-            self._lark_client.send_message(
-                SendMessagePayload(
-                    receive_id_type=data.event.message.chat_type,
-                    receive_id=data.event.message.chat_id,
-                    msg_type="text",
-                    content=json.dumps(
-                        {
-                            "text": "解析消息失败，请发送文本或图片消息\nparse message failed, please send text or image message"
-                        }
-                    ),
-                ),
-            )
-
-    def download_image(self, image_key: str) -> bytes:
-        request = GetImageRequest.builder().image_key(image_key).build()
-        response = get_lark_client().im.v1.image.get(request)
-
-        if not response.success():
-            raise Exception(
-                f"client.im.v1.image.get failed, code: {response.code}, msg: {response.msg}, log_id: {response.get_log_id()}"
-            )
-
-        return response.data.content
+        get_session_queue().enqueue(SessionEvent(
+            bot=bot_id(), receive_type=receive_type, receive_id=receive_id,
+            event_id=message.message_id, actor=actor, kind=kind, content=value,
+            reply_ids=tuple(dict.fromkeys(
+                ref for ref in (message.parent_id, message.root_id) if ref
+            )),
+        ))
 
 
 class P2ImChatAccessEventBotP2PChatEnteredV1Handler:
