@@ -29,9 +29,6 @@ from app.tools.git import GitRepository
 
 logger = logging.getLogger(__name__)
 _queue_lock = Lock()
-_BUILD_NUMBER = re.compile(r"(?:[#＃]|构建号?\s*[:：]?\s*)([1-9][0-9]{0,14})(?![0-9])")
-_LATEST = re.compile(r"最新|最近一次|\blatest\b", re.IGNORECASE)
-_BUILD_WORD = re.compile(r"Jenkins|流水线|构建|打包|[#＃][0-9]|\bbuild\b", re.IGNORECASE)
 
 
 def bot_id() -> str:
@@ -89,20 +86,11 @@ class ConversationTurns:
         else:
             text = await self._message_text(event)
             payload["text"] = text
-            if event.kind == "text" and row["action"]:
-                action = (
-                    "服务重启，无法确认上次打包请求是否已提交，请在 Jenkins 核对。"
-                    if row["action"] == "submitting"
-                    else row["action"]
-                )
-            elif event.kind == "text" and _BUILD_WORD.search(text) and (build is None or _BUILD_NUMBER.search(text)):
+            if event.kind == "text":
                 route = await asyncio.to_thread(self._route_current, text)
                 if route.intent == "troubleshoot" and route.alias and build is None:
-                    match = _BUILD_NUMBER.search(text)
-                    if match or _LATEST.search(text):
-                        number = int(match[1]) if match else None
-                        report, build = await self._load_build(route.alias, number)
-                elif route.intent == "package" and route.alias and self._explicit_package(text):
+                    report, build = await self._load_build(route.alias)
+                elif route.intent == "package" and route.alias:
                     self.store.action(row["id"], "submitting")
                     client = JENKINS_CLIENT_POOL.get_jenkins_client(route.alias)
                     action = await asyncio.to_thread(client.trigger_jenkins_build)
@@ -128,7 +116,7 @@ class ConversationTurns:
 
         if action:
             result = self._result(action, intent="package", failed=not action.startswith("已触发"))
-        elif isinstance(report, dict):
+        elif build and isinstance(report, dict):
             formatted = await format_build_report(report, answer)
             result = self._result(
                 formatted.content if isinstance(formatted, GitHubBuildReport) else formatted,
@@ -151,16 +139,7 @@ class ConversationTurns:
         return DevopsRouter().route(text)
 
     @staticmethod
-    def _explicit_package(text: str) -> bool:
-        return bool(
-            re.search(
-                r"(?:触发|执行|启动|重新).{0,24}(?:打包|构建)|(?:帮我|请).{0,24}打包(?:一下|一次)?[。！!\s]*$",
-                text,
-            )
-        )
-
-    @staticmethod
-    async def _load_build(alias: str, number: int | None) -> tuple[dict | str, dict | None]:
+    async def _load_build(alias: str, number: int | None = None) -> tuple[dict | str, dict | None]:
         config = get_config()["codebase_configs"][alias]
         client = JENKINS_CLIENT_POOL.get_jenkins_client(alias)
         if number is None:
