@@ -46,15 +46,10 @@ class GitHubBuildReport:
     author_open_id: str = ""
 
 
-def build_analysis_prompt(
-    payload: dict, *, logs_via_mcp: bool = False, logs_via_tool: bool = False
-) -> str:
-    if logs_via_mcp:
-        build_errors = "调用 Jenkins MCP 读取控制台，定位与失败相关的日志。"
+def build_analysis_prompt(payload: dict, *, logs_via_tool: bool = False) -> str:
+    if logs_via_tool:
+        build_errors = "调用本地 jenkins 工具的 log 操作读取控制台，定位与失败相关的日志。"
         server_errors = "按需从同一控制台日志查找启动异常。"
-    elif logs_via_tool:
-        build_errors = "调用 jenkins 工具的 log 操作读取控制台，定位与失败相关的日志。"
-        server_errors = "按需从同一次 log 结果查找启动异常。"
     else:
         build_errors = payload["build_errors"]
         server_errors = payload["server_errors"]

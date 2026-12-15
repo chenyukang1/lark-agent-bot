@@ -48,6 +48,9 @@ class JenkinsClient:
     def get_job_info(self) -> dict:
         return self._server.get_job_info(self._codebase_config.jenkins_job_name)
 
+    def get_job_names(self) -> list[str]:
+        return sorted({job["fullname"] for job in self._server.get_all_jobs() if "jobs" not in job})
+
     def get_build_info(self, build_number: int) -> dict:
         return self._server.get_build_info(self._codebase_config.jenkins_job_name, build_number)
 

@@ -105,7 +105,7 @@ class ConversationTurns:
             self.store.build(row["id"], build)
             payload["build"] = build
         if isinstance(report, dict):
-            payload["report_instructions"] = build_analysis_prompt(report, logs_via_mcp=True)
+            payload["report_instructions"] = build_analysis_prompt(report, logs_via_tool=True)
         elif report:
             payload["jenkins_status"] = report
         if action:

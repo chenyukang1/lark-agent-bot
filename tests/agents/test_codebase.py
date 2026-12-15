@@ -99,7 +99,6 @@ class AnalysisPromptTest(unittest.TestCase):
 
     def test_optional_log_source_hints_replace_inline_errors(self):
         for kwargs, hint in (
-            ({"logs_via_mcp": True}, "Jenkins MCP"),
             ({"logs_via_tool": True}, "jenkins 工具的 log 操作"),
         ):
             with self.subTest(kwargs=kwargs):
