@@ -27,6 +27,12 @@ Claude SDK 的 ID 是恢复会话的索引，实际对话记录保存在 SDK 的
 
 运行时使用 Claude Agent SDK 的凭据。服务默认把 SQLite、会话文件和固定工作目录写到 `logs/v2-sessions/`，可用 `V2_SESSION_DIR` 覆盖。容器重启后需继续挂载同一目录，并保持容器内路径一致。一个目录由一个机器人进程使用。
 
+## Jenkins 环境配置
+
+在 `jenkins.config`（JSON 格式）里按环境保存 Jenkins 地址、用户名和 API Token，可从 `jenkins.config.example` 复制。多个项目在 `codebase_configs.json` 里写同一个 `"jenkins_env": "test"`，并保留各自的 `jenkins_job_name`。
+
+迁移现有项目时，把三个 `jenkins_url`、`jenkins_user`、`jenkins_token` 字段移到对应环境，再添加 `jenkins_env`。旧项目仍可保留内联配置。默认从项目配置旁加载 `jenkins.config`，也可以通过 `JENKINS_CONFIG_PATH` 指定其他位置。更改配置后重启机器人。Docker Compose 默认以只读方式挂载该文件。
+
 ## 示例与验收
 
 - Jenkins 向群里报告 `API #842`。小陈问「排除了哪些原因？」，小李接着问「具体是哪段代码？」。三轮使用同一个 Claude 会话，模型收到两个不同的飞书发言人，并能引用首轮工具查到但未写进报告的证据。

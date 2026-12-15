@@ -1,0 +1,12 @@
+{
+  "test": {
+    "jenkins_url": "https://test-jenkins.example.com",
+    "jenkins_user": "test_user",
+    "jenkins_token": "test_api_token"
+  },
+  "stage": {
+    "jenkins_url": "https://stage-jenkins.example.com",
+    "jenkins_user": "stage_user",
+    "jenkins_token": "stage_api_token"
+  }
+}
