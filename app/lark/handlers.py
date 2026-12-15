@@ -17,7 +17,6 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
     P2CardActionTriggerResponse,
 )
 
-from app.agents.devops.router import DevopsRouterDecision
 from app.agents.devops.v2.session_queue import SessionEvent
 from app.agents.devops.v2.specialists.codebase import GitHubBuildReport
 from app.lark.conversation import bot_id, get_session_queue
@@ -39,9 +38,8 @@ card_states = {}
 
 
 @dataclass
-class AgentOutputResult:
+class ParsedBuildReport:
     open_id: str | None
-    decision: DevopsRouterDecision
     notify_content: str | None
     report_content: str
     status: Literal["success", "failed"]
@@ -287,20 +285,21 @@ class P2CardActionTriggerHandler:
                 logger.exception("重建跟踪异常通知发送失败: message_id=%s", message_id)
 
 
-def handle_agent_output(
+def deliver_build_report(
     card_message_id: str,
     receive_id_type: str,
     receive_id: str,
-    agent_output: tuple[DevopsRouterDecision, str | GitHubBuildReport],
+    content: str | GitHubBuildReport,
     *,
+    alias: str,
     source_build_number: int | None = None,
 ) -> None:
-    output_result = parse_agent_output(agent_output)
+    output_result = parse_build_report(content)
     lark_client = get_lark_client()
 
     update_alarm_card_payload = UpdateAlarmCardPayload(
         message_id=card_message_id,
-        report_type=output_result.decision.intent,
+        report_type="troubleshoot",
         report_content=output_result.report_content,
         status=output_result.status,
     )
@@ -327,20 +326,17 @@ def handle_agent_output(
         if response.data and response.data.message_id:
             card_states[response.data.message_id] = {
                 "report_content": output_result.report_content,
-                "alias": output_result.decision.alias,
+                "alias": alias,
                 "alarm_time": alarm_time,
                 "source_build_number": source_build_number,
             }
 
 
-def parse_agent_output(
-    agent_output: tuple[DevopsRouterDecision, str | GitHubBuildReport],
-) -> AgentOutputResult:
-    decision, content = agent_output
+def parse_build_report(content: str | GitHubBuildReport) -> ParsedBuildReport:
     if isinstance(content, GitHubBuildReport):
         open_id = content.author_open_id or None
         notification = _mention_notification(f'<at user_id="{open_id}"></at>') if open_id else None
-        return AgentOutputResult(open_id, decision, notification, content.content, "success")
+        return ParsedBuildReport(open_id, notification, content.content, "success")
 
     try:
         metadata_matches = re.findall(r"\$\$METADATA:(.*?)\$\$", content)
@@ -359,15 +355,13 @@ def parse_agent_output(
             open_id, notify_content = None, None
             report_content = content
 
-        status = (
-            "failed" if decision.intent == "package" and content.startswith("触发 Jenkins 打包失败:") else "success"
-        )
+        status = "success"
     except Exception as e:
         logger.exception("agent执行失败")
         open_id, notify_content = None, None
         report_content = f"分析失败: {e}"
         status = "failed"
-    return AgentOutputResult(open_id, decision, notify_content, report_content, status)
+    return ParsedBuildReport(open_id, notify_content, report_content, status)
 
 
 def _build_notify_content(metadata: dict):

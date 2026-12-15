@@ -161,6 +161,28 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["failed"])
         self.assertIn("missing", result["text"])
 
+    async def test_package_rejection_has_failed_status(self):
+        runner = ConversationTurns(self.store, SimpleNamespace(run=AsyncMock(return_value=("session", "answer", None))))
+        with (
+            patch.object(runner, "_package_request", return_value=("stage", "stage")),
+            patch("app.lark.conversation.JENKINS_CLIENT_POOL") as pool,
+        ):
+            client = pool.get_jenkins_client.return_value
+            for index, (content, failed) in enumerate((
+                ("触发 Jenkins 打包失败: 构建 #42 正在执行", True),
+                ("已触发 Jenkins 打包任务【stage】", False),
+            )):
+                with self.subTest(content=content):
+                    client.trigger_jenkins_build.return_value = content
+                    event = SessionEvent("bot", "chat_id", "group", str(index), "alice", "text", "/build stage")
+                    self.store.enqueue(event)
+                    row = self.store.claim()
+                    _, result = await runner._run_turn(event, row)
+                    self.store.mark_done(row["id"])
+                    self.assertEqual(result["intent"], "package")
+                    self.assertEqual(result["failed"], failed)
+                    self.assertEqual(result["text"], content)
+
     async def test_bound_build_report_becomes_troubleshoot_result(self):
         bound = {
             "build": {"alias": "api", "job": "API", "number": 842, "commits": []},

@@ -11,7 +11,6 @@ from threading import Lock
 
 from lark_oapi.api.im.v1 import GetImageRequest
 
-from app.agents.devops.router import DevopsRouterDecision
 from app.agents.devops.v2.claude_session import ClaudeSession, SessionUnavailable
 from app.agents.devops.v2.session_queue import SessionEvent, SessionQueue, SessionStore
 from app.agents.devops.v2.specialists.codebase import (
@@ -232,16 +231,17 @@ class ConversationTurns:
     @staticmethod
     def _deliver(event: SessionEvent, card: str, result: dict) -> None:
         if result["report"]:
-            from app.lark.handlers import handle_agent_output
+            from app.lark.handlers import deliver_build_report
 
             text = result["text"]
             if result["author"] is not None:
                 text = GitHubBuildReport(text, result["author"])
-            handle_agent_output(
+            deliver_build_report(
                 card,
                 event.receive_type,
                 event.receive_id,
-                (DevopsRouterDecision(intent="troubleshoot", alias=result["alias"]), text),
+                text,
+                alias=result["alias"],
                 source_build_number=result["number"],
             )
             return

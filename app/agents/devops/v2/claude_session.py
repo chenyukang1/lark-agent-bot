@@ -41,14 +41,7 @@ build 查询指定失败构建和 changeSet，log 读取日志。生成失败报
 """
 
 logger = logging.getLogger(__name__)
-_READ_ONLY_TOOLS = frozenset({"mcp__v2_evidence__repository", "mcp__v2_evidence__jenkins"})
-
-
-async def _authorize_tool(name, _args, _context):
-    if name in _READ_ONLY_TOOLS:
-        logger.info("Claude read-only tool approved: %s", name)
-        return PermissionResultAllow()
-    return PermissionResultDeny(message="此会话只允许使用内置的只读 Jenkins 和 Git 工具。")
+_EVIDENCE_SERVER = "v2_evidence"
 
 
 class SessionUnavailable(Exception):
@@ -79,16 +72,23 @@ class ClaudeSession:
                 raise SessionUnavailable
 
         bound = {"build": payload.get("build"), "report": None, "pinned": bool(payload.get("build"))}
-        mcp_servers = {"v2_evidence": self._evidence_tools(bound)}
+        evidence_tools = self._evidence_tools(bound)
+        allowed_names = {f"mcp__{_EVIDENCE_SERVER}__{tool.name}" for tool in evidence_tools}
+
+        async def authorize_tool(name, _args, _context):
+            if name in allowed_names:
+                logger.info("Claude read-only tool approved: %s", name)
+                return PermissionResultAllow()
+            return PermissionResultDeny(message="此会话只允许使用已注册的只读工具。")
 
         options = ClaudeAgentOptions(
             cwd=cwd,
             resume=session_id,
             system_prompt=SYSTEM_PROMPT,
             tools=[],
-            mcp_servers=mcp_servers,
+            mcp_servers={_EVIDENCE_SERVER: create_sdk_mcp_server(_EVIDENCE_SERVER, tools=evidence_tools)},
             permission_mode="default",
-            can_use_tool=_authorize_tool,
+            can_use_tool=authorize_tool,
             setting_sources=[],
             extra_args={"strict-mcp-config": None},
             env={"CLAUDE_CONFIG_DIR": str(self.config)},
@@ -155,7 +155,7 @@ class ClaudeSession:
                 result = "Jenkins 无法读取该构建或日志。"
             return {"content": [{"type": "text", "text": result}]}
 
-        return create_sdk_mcp_server("v2_evidence", tools=[repository, jenkins])
+        return [repository, jenkins]
 
 
 _FULL_SHA = re.compile(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}")

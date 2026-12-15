@@ -2,12 +2,11 @@ import json
 import unittest
 from unittest.mock import patch
 
-from app.agents.devops.router import DevopsRouterDecision
 from app.agents.devops.v2.specialists.codebase import (
     build_analysis_prompt,
     format_build_report,
 )
-from app.lark.handlers import parse_agent_output
+from app.lark.handlers import parse_build_report
 
 
 def payload(**overrides) -> dict:
@@ -60,7 +59,6 @@ class BuildReportFormatTest(unittest.IsolatedAsyncioTestCase):
     async def test_github_notification_uses_resolved_change_set_author(self):
         sha = "a" * 40
         report = "## 🚨 Jenkins构建信息\n编译失败"
-        decision = DevopsRouterDecision(intent="troubleshoot", alias="stage")
         report_payload = payload(github_repository="org/repo", commits=[{"id": sha}])
         with patch(
             "app.agents.devops.v2.specialists.codebase.resolve_commit_open_id"
@@ -73,7 +71,7 @@ class BuildReportFormatTest(unittest.IsolatedAsyncioTestCase):
                         report_payload,
                         report + '\n$$METADATA:{"commit_sha": "' + found_sha + '"}$$',
                     )
-                    output = parse_agent_output((decision, content))
+                    output = parse_build_report(content)
 
                     self.assertEqual(output.report_content, report)
                     self.assertEqual(output.open_id, open_id or None)
