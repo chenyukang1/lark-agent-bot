@@ -11,7 +11,7 @@ class ImportTest(unittest.TestCase):
         environment = {
             "PATH": os.environ.get("PATH", ""),
             "PYTHON_DOTENV_DISABLED": "1",
-            "CODEBASE_CONFIGS_PATH": "/missing-codebase-config.json",
+            "CONFIG_PATH": "/missing-config.yaml",
         }
         result = subprocess.run(
             [sys.executable, "-c", """

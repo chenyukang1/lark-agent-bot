@@ -19,7 +19,10 @@ class BuildStartWebhookTest(unittest.TestCase):
             "stage": SimpleNamespace(alias="stage", jenkins_job_name="staging-job")
         }
         for target in ("app.config.get_config", "app.webhook.app.get_config"):
-            patcher = patch(target, return_value={"codebase_configs": self.configs})
+            patcher = patch(target, return_value={
+                "codebase_configs": self.configs,
+                "lark": {"notify_chat_id": "oc_test"},
+            })
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = patch.object(webhook, "jenkins_start_callback", new_callable=AsyncMock)

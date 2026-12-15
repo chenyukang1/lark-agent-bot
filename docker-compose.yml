@@ -9,5 +9,4 @@ services:
       - .env
     volumes:
       - ./logs:/app/logs
-      - ./user_mapping.json:/app/user_mapping.json
-      - ./codebase_configs.json:/app/codebase_configs.json
+      - ./config.yaml:/app/config.yaml:ro

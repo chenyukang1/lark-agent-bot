@@ -4,7 +4,7 @@
 
 ## Run and verify
 
-- From the repository root, use Python 3.14+ and `uv`. `./bootstrap.sh` creates missing `.env`, `codebase_configs.json`, and `user_mapping.json` from their examples and exits on that first run so you can configure them. With local config in place, run `uv run main.py`.
+- From the repository root, use Python 3.14+ and `uv`. `./bootstrap.sh` creates missing `.env` and `config.yaml` from their examples and exits on that first run so you can configure them. With local config in place, run `uv run main.py`.
 - Full suite: `uv run python -m unittest discover -v`. One test: `uv run python -m unittest tests.webhook.test_app.WebhookTest.test_health_and_build_start_dispatch -v`. No repo-configured lint, formatting, or type-check step.
 - Mock Jenkins, Feishu, GitHub, and model calls; tests that need Git use temporary repositories. Use FastAPI `TestClient` as a context manager to exercise lifespan, and mock its config loading instead of relying on local files. `tests/test_imports.py` checks that importing the app requires no config or credentials; keep service initialization lazy.
 
@@ -17,7 +17,7 @@
 
 ## Local config and Docker
 
-- Keep real `.env`, `codebase_configs.json`, `user_mapping.json`, and runtime logs out of commits and secrets out of logs. For `github_repository` projects, map GitHub `author.id` to a Feishu ID in `user_mapping.json`; `GITHUB_TOKEN` authenticates the commit lookup, not `git fetch`.
+- Keep real `.env`, `config.yaml`, and runtime logs out of commits and secrets out of logs. Set the Jenkins token in the environment variable named by `jenkins_token_env` in `config.yaml`. For `github_repository` projects, map GitHub `author.id` to a Feishu ID under `lark.user` in `config.yaml`; `GITHUB_TOKEN` authenticates the commit lookup, not `git fetch`.
 - `docker compose up --build` mounts local config and `logs/`, but no codebase clones. Mount full clones (including `.git`), set `project_path` to the container path, and make the repository writable by the container's `app` user for `git fetch`. Keep `BUILD_TRACKER_DB` (default `logs/builds.sqlite3`) on a persistent mount.
 
 Use the repository's concise `feat:`/`fix:` commit titles. For PRs that change visible Feishu cards, include screenshots.

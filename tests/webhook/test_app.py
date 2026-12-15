@@ -14,10 +14,10 @@ class WebhookTest(unittest.TestCase):
             "build_url": "https://example.com/42",
             "phase": "CHECKOUT_COMPLETED",
         }
-        for name in ("load_dotenv", "get_config"):
-            patcher = patch.object(webhook, name)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.enterContext(patch.object(webhook, "load_dotenv"))
+        self.enterContext(patch.object(
+            webhook, "get_config", return_value={"lark": {"notify_chat_id": "oc_test"}}
+        ))
 
     def test_health_and_build_start_dispatch(self):
         with (

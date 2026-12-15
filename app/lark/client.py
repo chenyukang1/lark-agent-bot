@@ -22,6 +22,7 @@ from lark_oapi.core.enum import LogLevel
 from lark_oapi.event.dispatcher_handler import EventDispatcherHandler
 from pydantic import ValidationError
 
+from app.config import get_config
 from app.lark.model import (
     LarkClientError,
     LarkClientErrorDetail,
@@ -39,18 +40,22 @@ logger = logging.getLogger(__name__)
 # Create LarkClient object for requesting OpenAPI, and create LarkWSClient object for receiving events using long connection.
 class LarkClient:
     def __init__(self, log_level: LogLevel = LogLevel.INFO):
-        self.app_id = os.environ["APP_ID"]
+        settings = get_config()["lark"]
+        for name in ("app_id", "welcome_card_id", "alert_card_id", "rebuild_card_id", "ddl_notice_card_id"):
+            if settings[name] is None:
+                raise ValueError(f"缺少飞书配置 lark.{name}")
+        self.app_id = settings["app_id"]
         self.app_secret = os.environ["APP_SECRET"]
-        self.welcome_card_id = os.environ["WELCOME_CARD_ID"]
-        self.alert_card_id = os.environ["ALERT_CARD_ID"]
-        self.rebuild_card_id = os.environ["REBUILD_CARD_ID"]
-        self.ddl_notice_card_id = os.environ["DDL_NOTICE_CARD_ID"]
+        self.welcome_card_id = settings["welcome_card_id"]
+        self.alert_card_id = settings["alert_card_id"]
+        self.rebuild_card_id = settings["rebuild_card_id"]
+        self.ddl_notice_card_id = settings["ddl_notice_card_id"]
         self.log_level = log_level
 
         self._client = (
             lark.Client.builder()
-            .app_id(os.environ["APP_ID"])
-            .app_secret(os.environ["APP_SECRET"])
+            .app_id(self.app_id)
+            .app_secret(self.app_secret)
             .build()
         )
         self.event_handler = None

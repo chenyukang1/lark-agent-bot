@@ -1,12 +1,11 @@
 import asyncio
 import logging
-import os
 from collections import OrderedDict
 
 import lark_oapi
 
 from app.agents import ddl_notice_agent, devopsAgentV2
-from app.config import resolve_codebase
+from app.config import get_config, resolve_codebase
 from app.lark import get_lark_client
 from app.lark.handlers import handle_agent_output
 from app.lark.model import (
@@ -28,9 +27,9 @@ _COMPLETED_BUILD_LIMIT = 1024
 
 
 async def jenkins_failure_callback(event: JenkinsBuildEvent) -> None:
-    notify_chat_id = os.getenv("NOTIFY_CHAT_ID")
+    notify_chat_id = get_config()["lark"]["notify_chat_id"]
     if not notify_chat_id:
-        logger.error("NOTIFY_CHAT_ID 未配置，无法发送飞书通知")
+        logger.error("lark.notify_chat_id 未配置，无法发送飞书通知")
         return
 
     receive_id_type = "open_id" if notify_chat_id.startswith("ou_") else "chat_id"

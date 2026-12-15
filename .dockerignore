@@ -5,6 +5,5 @@ __pycache__
 .env
 logs
 .vscode
-user_mapping.json
-codebase_configs.json
+config.yaml
 docker-compose.yml

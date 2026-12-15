@@ -14,11 +14,8 @@ wheels/
 # Environment variables
 .env
 
-# Local Feishu email -> open_id mappings
-user_mapping.json
-
 # Local Jenkins / codebase configs
-codebase_configs.json
+config.yaml
 
 # Runtime logs
 logs/

@@ -12,7 +12,8 @@ from app.config import CodebaseConfig
 from app.tools.git import GitRepository
 
 _SECRET_PATTERNS = (".env", ".env.*", "*.pem", "*.key", "id_rsa*",
-                    "id_ed25519*", "codebase_configs.json", "user_mapping.json")
+                    "id_ed25519*", "config.yaml", "codebase_configs.json",
+                    "jenkins.config", "jenkins_configs.json", "user_mapping.json")
 _SECRET_DIRS = {".git", ".ssh", ".aws", ".secrets"}
 
 

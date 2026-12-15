@@ -1,5 +1,4 @@
 import base64
-import os
 
 from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
@@ -21,10 +20,11 @@ IMAGE_ANALYSIS_PROMPT = """
 
 class ImageAnalyzeAgent:
     def __init__(self) -> None:
+        config = get_config()
         self._llm = ChatOpenAI(
-            api_key=get_config()["dashscope_api_key"],
-            base_url=get_config()["dashscope_api_host"],
-            model=os.getenv("DASHSCOPE_VISION_MODEL", "qwen-vl-max"),
+            api_key=config["dashscope_api_key"],
+            base_url=config["dashscope_api_host"],
+            model=config["dashscope_vision_model"],
             temperature=0.0,
         )
 

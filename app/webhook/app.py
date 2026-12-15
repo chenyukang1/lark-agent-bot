@@ -16,10 +16,10 @@ from app.model import JenkinsBuildEvent, WebhookPayload
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     load_dotenv()
-    get_config()
-    if not os.getenv("NOTIFY_CHAT_ID"):
+    config = get_config()
+    if not config["lark"]["notify_chat_id"]:
         lark_oapi.logger.warning(
-            "NOTIFY_CHAT_ID 未配置，Jenkins webhook 将无法发送飞书通知"
+            "lark.notify_chat_id 未配置，Jenkins webhook 将无法发送飞书通知"
         )
     yield
 

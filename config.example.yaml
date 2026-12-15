@@ -1,0 +1,38 @@
+lark:
+  app_id: your_app_id
+  welcome_card_id: your_welcome_card_id
+  alert_card_id: your_alert_card_id
+  rebuild_card_id: your_rebuild_card_id
+  ddl_notice_card_id: your_ddl_notice_card_id
+  notify_chat_id: your_notify_chat_id
+  notify_department_id: your_notify_department_id
+  # Map email addresses or GitHub author IDs to Feishu IDs.
+  user:
+    "user@example.com": "ou_example_email_user"
+    "12345678": "ou_example_github_author"
+
+agent:
+  sub_agent: claude
+  dashscope_api_host: https://dashscope.example.com/v1
+  dashscope_vision_model: qwen-vl-max
+
+jenkins:
+  test:
+    jenkins_url: https://test-jenkins.example.com
+    jenkins_user: lark-bot
+    jenkins_token_env: JENKINS_TEST_TOKEN
+
+codebases:
+  - alias: alias_1
+    jenkins_env: test
+    jenkins_job_name: jenkins_job_name_1
+    semantics_hit_rule: semantics_hit_rule_1
+    project_path: /path/to/project_1
+    git_branch: main
+    github_repository: your-org/your-repo
+  - alias: alias_2
+    jenkins_env: test
+    jenkins_job_name: jenkins_job_name_2
+    semantics_hit_rule: semantics_hit_rule_2
+    project_path: /path/to/project_2
+    git_branch: main

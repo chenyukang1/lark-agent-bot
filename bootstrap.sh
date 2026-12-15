@@ -31,15 +31,10 @@ if [ ! -f ".env" ]; then
     config_not_set=true
 fi
 
-if [ ! -f "user_mapping.json" ]; then
-    cp user_mapping.example.json user_mapping.json
-    echo "user_mapping.json file has been created, please edit the user_mapping.json file and configure the related environment variables."
-    config_not_set=true
-fi
-
-if [ ! -f "codebase_configs.json" ]; then
-    cp codebase_configs.example.json codebase_configs.json
-    echo "codebase_configs.json file has been created, please edit the codebase_configs.json file and configure the related environment variables."
+config_path="${CONFIG_PATH:-config.yaml}"
+if [ ! -f "$config_path" ]; then
+    cp config.example.yaml "$config_path" || exit 1
+    echo "$config_path has been created. Configure the bot there and set its credentials in .env."
     config_not_set=true
 fi
 

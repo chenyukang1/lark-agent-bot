@@ -572,6 +572,7 @@ dependencies = [
     { name = "lark-oapi" },
     { name = "python-dotenv" },
     { name = "python-jenkins" },
+    { name = "pyyaml" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -586,6 +587,7 @@ requires-dist = [
     { name = "lark-oapi", specifier = ">=1.4.8" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "python-jenkins", specifier = ">=1.8.3" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
 ]
 
