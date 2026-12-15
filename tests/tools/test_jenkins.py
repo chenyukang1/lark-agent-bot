@@ -19,7 +19,6 @@ class JenkinsClientTest(unittest.TestCase):
             jenkins_token="token",
             project_path="/tmp/project",
             git_branch="staging",
-            semantics_hit_rule="staging",
         )
         patcher = patch("app.tools.jenkins.jenkins.Jenkins", autospec=True)
         self.factory = patcher.start()

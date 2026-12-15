@@ -18,9 +18,9 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 )
 
 from app.agents.devops.router import DevopsRouterDecision
+from app.agents.devops.v2.session_queue import SessionEvent
 from app.agents.devops.v2.specialists.codebase import GitHubBuildReport
 from app.lark.conversation import bot_id, get_session_queue
-from app.agents.devops.v2.session_queue import SessionEvent
 from app.lark.model import (
     SendAlarmCardPayload,
     SendMessagePayload,
@@ -69,17 +69,22 @@ class P2ImMessageReceiveV1Handler:
             value = json.loads(message.content)["text" if kind == "text" else "image_key"]
             if not isinstance(value, str) or not value.strip():
                 raise ValueError("empty message")
-        except (ValueError, KeyError, TypeError):
+        except ValueError, KeyError, TypeError:
             logger.warning("无法解析飞书消息: message_id=%s", message.message_id)
             return
 
-        get_session_queue().enqueue(SessionEvent(
-            bot=bot_id(), receive_type=receive_type, receive_id=receive_id,
-            event_id=message.message_id, actor=actor, kind=kind, content=value,
-            reply_ids=tuple(dict.fromkeys(
-                ref for ref in (message.parent_id, message.root_id) if ref
-            )),
-        ))
+        get_session_queue().enqueue(
+            SessionEvent(
+                bot=bot_id(),
+                receive_type=receive_type,
+                receive_id=receive_id,
+                event_id=message.message_id,
+                actor=actor,
+                kind=kind,
+                content=value,
+                reply_ids=tuple(dict.fromkeys(ref for ref in (message.parent_id, message.root_id) if ref)),
+            )
+        )
 
 
 class P2ImChatAccessEventBotP2PChatEnteredV1Handler:
@@ -173,37 +178,49 @@ class P2CardActionTriggerHandler:
             jenkins_client = JENKINS_CLIENT_POOL.get_jenkins_client(alias=alias)
             queue_id = jenkins_client.queue_build()
             self._tracker.record_queued(
-                card_message_id=message_id, alias=alias, open_id=open_id,
-                report_content=report_content, alarm_time=alarm_time,
-                source_build_number=source_build_number, queue_id=queue_id,
+                card_message_id=message_id,
+                alias=alias,
+                open_id=open_id,
+                report_content=report_content,
+                alarm_time=alarm_time,
+                source_build_number=source_build_number,
+                queue_id=queue_id,
             )
             try:
                 self._lark_client.send_alarm_card(
                     SendAlarmCardPayload(
-                        receive_id_type="open_id", receive_id=open_id,
+                        receive_id_type="open_id",
+                        receive_id=open_id,
                         report_content=f"Jenkins 重建已进入队列 #{queue_id}，等待构建结果。",
                     )
                 )
             except Exception:
                 logger.exception("重建入队通知发送失败: message_id=%s", message_id)
-            self._monitor_rebuild({
-                "card_message_id": message_id, "alias": alias,
-                "open_id": open_id, "report_content": report_content,
-                "alarm_time": alarm_time, "queue_id": queue_id,
-                "result": None,
-            })
+            self._monitor_rebuild(
+                {
+                    "card_message_id": message_id,
+                    "alias": alias,
+                    "open_id": open_id,
+                    "report_content": report_content,
+                    "alarm_time": alarm_time,
+                    "queue_id": queue_id,
+                    "result": None,
+                }
+            )
         except JenkinsBuildBusyError as exc:
             card_states[message_id] = {
-                "alias": alias, "report_content": report_content,
-                "alarm_time": alarm_time, "source_build_number": source_build_number,
+                "alias": alias,
+                "report_content": report_content,
+                "alarm_time": alarm_time,
+                "source_build_number": source_build_number,
             }
             try:
                 self._lark_client.send_message(
                     SendMessagePayload(
-                        receive_id_type="open_id", receive_id=open_id,
-                        msg_type="text", content=json.dumps(
-                            {"text": f"触发 Jenkins 重建失败：{exc}"}, ensure_ascii=False
-                        ),
+                        receive_id_type="open_id",
+                        receive_id=open_id,
+                        msg_type="text",
+                        content=json.dumps({"text": f"触发 Jenkins 重建失败：{exc}"}, ensure_ascii=False),
                     )
                 )
             except Exception:
@@ -224,8 +241,10 @@ class P2CardActionTriggerHandler:
                 outcome = client.wait_for_build_result(attempt["queue_id"])
                 result = outcome["result"]
                 self._tracker.record_result(
-                    message_id, build_number=outcome["build_number"],
-                    build_url=outcome["build_url"], result=result,
+                    message_id,
+                    build_number=outcome["build_number"],
+                    build_url=outcome["build_url"],
+                    result=result,
                 )
             else:
                 outcome = attempt
@@ -239,13 +258,15 @@ class P2CardActionTriggerHandler:
                 result_message += f"\n构建链接：{outcome['build_url']}"
             self._lark_client.send_alarm_card(
                 SendAlarmCardPayload(
-                    receive_id_type="open_id", receive_id=attempt["open_id"],
+                    receive_id_type="open_id",
+                    receive_id=attempt["open_id"],
                     report_content=result_message,
                 )
             )
             if result == "SUCCESS":
                 self._lark_client.mark_rebuild_card_resolved(
-                    message_id, report_content=attempt["report_content"],
+                    message_id,
+                    report_content=attempt["report_content"],
                     alarm_time=attempt["alarm_time"],
                 )
             self._tracker.mark_notified(message_id)
@@ -254,7 +275,8 @@ class P2CardActionTriggerHandler:
             try:
                 self._lark_client.send_alarm_card(
                     SendAlarmCardPayload(
-                        receive_id_type="open_id", receive_id=attempt["open_id"],
+                        receive_id_type="open_id",
+                        receive_id=attempt["open_id"],
                         report_content=(
                             f"Jenkins 队列 #{attempt['queue_id']} 的结果暂时无法确认。"
                             "故障卡片仍待处理，请查看 Jenkins 构建状态。"
@@ -295,9 +317,7 @@ def handle_agent_output(
         )
 
     if output_result.open_id:
-        alarm_time = datetime.now(timezone(timedelta(hours=8))).strftime(
-            "%Y-%m-%d %H:%M:%S (UTC+8)"
-        )
+        alarm_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
         send_rebuild_card_payload = SendRebuildCardPayload(
             open_id=output_result.open_id,
             report_content=output_result.report_content,
@@ -329,9 +349,7 @@ def parse_agent_output(
             try:
                 metadata = json.loads(metadata_matches[0])
             except json.JSONDecodeError as e:
-                logger.error(
-                    "解析 METADATA 失败: %s, error: %s", metadata_matches[0], e
-                )
+                logger.error("解析 METADATA 失败: %s, error: %s", metadata_matches[0], e)
                 raise ValueError("解析 METADATA 失败")
 
             open_id, notify_content = _build_notify_content(metadata)
@@ -342,9 +360,7 @@ def parse_agent_output(
             report_content = content
 
         status = (
-            "failed"
-            if decision.intent == "package" and content.startswith("触发 Jenkins 打包失败:")
-            else "success"
+            "failed" if decision.intent == "package" and content.startswith("触发 Jenkins 打包失败:") else "success"
         )
     except Exception as e:
         logger.exception("agent执行失败")
@@ -369,10 +385,4 @@ def _build_notify_content(metadata: dict):
 
 
 def _mention_notification(feishu_at_tag: str) -> str:
-    return json.dumps(
-        {
-            "text": (
-                f"{feishu_at_tag} 同学，你提交的代码引发了最新的 Jenkins 构建失败，请尽快修复"
-            )
-        }
-    )
+    return json.dumps({"text": (f"{feishu_at_tag} 同学，你提交的代码引发了最新的 Jenkins 构建失败，请尽快修复")})

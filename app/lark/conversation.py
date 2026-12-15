@@ -102,6 +102,7 @@ class ConversationTurns:
                     action = await asyncio.to_thread(client.trigger_jenkins_build)
                     self.store.action(row["id"], action)
         if build:
+            build = {key: build[key] for key in ("alias", "job", "number", "commits")}
             self.store.build(row["id"], build)
             payload["build"] = build
         if isinstance(report, dict):
@@ -113,9 +114,7 @@ class ConversationTurns:
 
         session_id = self.store.session(event.conversation)
         try:
-            resumed_id, answer, bound = await self.claude.run(
-                event.conversation, session_id, payload
-            )
+            resumed_id, answer, bound = await self.claude.run(event.conversation, session_id, payload)
         except Exception:
             if action:
                 logger.exception("打包结果无法写入 Claude 会话: turn=%s", row["id"])

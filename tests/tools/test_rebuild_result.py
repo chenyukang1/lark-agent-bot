@@ -10,7 +10,7 @@ class RebuildResultTest(unittest.TestCase):
         config = CodebaseConfig(
             alias="stage", jenkins_job_name="job", jenkins_url="https://example.com",
             jenkins_user="user", jenkins_token="token", project_path="/tmp/repo",
-            git_branch="main", semantics_hit_rule="stage",
+            git_branch="main",
         )
         factory = patch("app.tools.jenkins.jenkins.Jenkins")
         self.server = factory.start().return_value

@@ -11,7 +11,7 @@ class ExactBuildTest(unittest.IsolatedAsyncioTestCase):
         config = CodebaseConfig(
             alias="stage", jenkins_job_name="job", jenkins_url="https://example.com",
             jenkins_user="user", jenkins_token="token", project_path="/tmp/repo",
-            git_branch="main", semantics_hit_rule="stage",
+            git_branch="main",
         )
         with patch("app.tools.jenkins.jenkins.Jenkins") as factory:
             factory.return_value.get_build_info.return_value = {"result": "SUCCESS"}
@@ -23,7 +23,7 @@ class ExactBuildTest(unittest.IsolatedAsyncioTestCase):
         config = CodebaseConfig(
             alias="stage", jenkins_job_name="job", jenkins_url="https://example.com",
             jenkins_user="user", jenkins_token="token", project_path="/tmp/repo",
-            git_branch="main", semantics_hit_rule="stage",
+            git_branch="main",
         )
         with patch("app.tools.jenkins.jenkins.Jenkins") as factory:
             server = factory.return_value
@@ -42,7 +42,7 @@ class ExactBuildTest(unittest.IsolatedAsyncioTestCase):
         config = CodebaseConfig(
             alias="stage", jenkins_job_name="job", jenkins_url="https://example.com",
             jenkins_user="user", jenkins_token="token", project_path="/tmp/repo",
-            git_branch="main", semantics_hit_rule="stage", github_repository="org/repo",
+            git_branch="main", github_repository="org/repo",
         )
         sha = "a" * 40
         with patch("app.tools.jenkins.jenkins.Jenkins") as factory:

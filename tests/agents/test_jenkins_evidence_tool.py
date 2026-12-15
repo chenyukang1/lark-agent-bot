@@ -27,7 +27,6 @@ def config() -> SimpleNamespace:
         jenkins_token="secret-token",
         project_path="/missing/repo",
         git_branch="main",
-        semantics_hit_rule="包含 api 且提到失败",
         github_repository="org/private",
     )
 
@@ -35,9 +34,7 @@ def config() -> SimpleNamespace:
 class JenkinsEvidenceToolTest(unittest.TestCase):
     def setUp(self):
         patchers = [
-            patch.object(claude_session, "get_config", return_value={
-                "codebase_configs": {"api": config()},
-            }),
+            patch.object(claude_session, "get_codebase_configs", return_value={"api": config()}),
             patch.object(claude_session, "JENKINS_CLIENT_POOL"),
             patch.object(claude_session, "GitRepository"),
         ]
@@ -47,7 +44,7 @@ class JenkinsEvidenceToolTest(unittest.TestCase):
         self.client = claude_session.JENKINS_CLIENT_POOL.get_jenkins_client.return_value
 
     def bound(self) -> dict:
-        return {"build": None, "report": None}
+        return {"build": None, "report": None, "pinned": False}
 
     def test_projects_lists_discovery_data_without_credentials(self):
         output = json.loads(claude_session._read_jenkins({"op": "projects"}, self.bound()))
@@ -55,7 +52,6 @@ class JenkinsEvidenceToolTest(unittest.TestCase):
         self.assertEqual(output, [{
             "alias": "api",
             "job": "API",
-            "description": "包含 api 且提到失败",
             "branch": "main",
         }])
         self.assertNotIn("secret-token", json.dumps(output))

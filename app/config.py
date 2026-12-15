@@ -23,7 +23,6 @@ class CodebaseConfig(JenkinsCredentials):
     jenkins_env: str | None = None
     project_path: str = Field(description="本地 Git 项目路径")
     git_branch: str = Field(description="Git 分支名称")
-    semantics_hit_rule: str = Field(description="语义命中规则，用于判断用户输入是否命中该配置")
     github_repository: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$",

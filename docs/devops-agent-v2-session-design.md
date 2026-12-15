@@ -29,7 +29,7 @@ Claude SDK 的 ID 是恢复会话的索引，实际对话记录保存在 SDK 的
 
 ## Jenkins 环境配置
 
-在 `jenkins.config`（JSON 格式）里按环境保存 Jenkins 地址、用户名和 API Token，可从 `jenkins.config.example` 复制。多个项目在 `codebase_configs.json` 里写同一个 `"jenkins_env": "test"`，并保留各自的 `jenkins_job_name`。
+在 `jenkins.config`（JSON 格式）里按环境保存 Jenkins 地址、用户名和 API Token，可从 `jenkins.config.example` 复制。多个项目在 `codebase_configs.json` 里写同一个 `"jenkins_env": "test"`，并保留各自的 `jenkins_job_name`。Claude 可以根据项目别名、Job、分支和仓库文件了解工程。
 
 迁移现有项目时，把三个 `jenkins_url`、`jenkins_user`、`jenkins_token` 字段移到对应环境，再添加 `jenkins_env`。旧项目仍可保留内联配置。默认从项目配置旁加载 `jenkins.config`，也可以通过 `JENKINS_CONFIG_PATH` 指定其他位置。更改配置后重启机器人。Docker Compose 默认以只读方式挂载该文件。
 

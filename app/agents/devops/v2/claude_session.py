@@ -31,7 +31,8 @@ SYSTEM_PROMPT = """
 Jenkins 事件生成构建失败报告；回复报告时直接回答当前追问。
 有 build 字段时固定该项目、Job 和构建号。changeSet 是变更提交，不等于实际 checkout SHA。
 Jenkins 查询用 jenkins 工具。jobs 列出账号实际可见的 Job，可指定项目别名，也可查看所有已配置账号。用 next_offset 继续翻页。
-projects 只列机器人配置的项目。latest_failure 确认最近一次失败并绑定构建，
+需要了解某个工程时，用 projects 查看项目别名、Job 和分支，再查看仓库的 README、依赖清单和构建配置。
+latest_failure 确认最近一次失败并绑定构建，
 build 查询指定失败构建和 changeSet，log 读取日志。生成失败报告前先读日志。
 本轮已有 build 时，始终沿用该项目和构建号。
 查看代码前先用 repository 工具；证据不足时说明缺口，不编造文件、版本或执行结果。
@@ -186,7 +187,6 @@ def _read_jenkins(args: dict, bound: dict) -> str:
                 {
                     "alias": alias,
                     "job": config.jenkins_job_name,
-                    "description": config.semantics_hit_rule,
                     "branch": config.git_branch,
                 }
                 for alias, config in configs.items()
@@ -236,7 +236,10 @@ def _read_jenkins(args: dict, bound: dict) -> str:
         }
         bound["report"] = report
         return json.dumps(
-            {**report, "report_instructions": build_analysis_prompt(report, logs_via_tool=True)},
+            {
+                **report,
+                "report_instructions": build_analysis_prompt(report, logs_via_tool=True),
+            },
             ensure_ascii=False,
         )
 
