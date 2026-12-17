@@ -124,7 +124,8 @@ class SessionStore:
     def session(self, conversation: str) -> str | None:
         with self.connect() as db:
             result = db.execute(
-                "SELECT claude_id FROM sessions WHERE conversation = ?", (conversation,),
+                "SELECT claude_id FROM sessions WHERE conversation = ?",
+                (conversation,),
             ).fetchone()
             return result["claude_id"] if result else None
 
@@ -133,6 +134,18 @@ class SessionStore:
             if session:
                 db.execute("INSERT OR IGNORE INTO sessions VALUES (?, ?)", (conversation, session))
             db.execute("UPDATE turns SET result = ? WHERE id = ?", (json.dumps(result, ensure_ascii=False), turn))
+
+    def reserve_action(self, turn: int) -> bool:
+        with self.connect() as db:
+            return db.execute(
+                "UPDATE turns SET action = 'submitting' WHERE id = ? AND action IS NULL",
+                (turn,),
+            ).rowcount == 1
+
+    def action_result(self, turn: int) -> str | None:
+        with self.connect() as db:
+            row = db.execute("SELECT action FROM turns WHERE id = ?", (turn,)).fetchone()
+            return row["action"] if row else None
 
     def action(self, turn: int, value: str) -> None:
         with self.connect() as db:
@@ -159,11 +172,13 @@ class SessionQueue:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError as exc:
                     lock.close()
-                    raise RuntimeError("V2 session directory already has a worker") from exc
+                    raise RuntimeError("session directory already has a worker") from exc
                 self._worker_lock = lock
             self.store.recover()
             self._thread = threading.Thread(
-                target=lambda: asyncio.run(self._work()), name="v2-claude-sessions", daemon=True,
+                target=lambda: asyncio.run(self._work()),
+                name="claude-sessions",
+                daemon=True,
             )
             self._thread.start()
 

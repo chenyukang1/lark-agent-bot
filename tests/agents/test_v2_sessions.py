@@ -32,7 +32,8 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         history = {}
         observed = []
 
-        async def claude_run(conversation, session, payload):
+        async def claude_run(conversation, session, payload, *, package):
+            self.assertIsNone(package)
             observed.append((conversation, session, payload))
             if session is None:
                 session = str(uuid4())
@@ -162,10 +163,15 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("missing", result["text"])
 
     async def test_package_rejection_has_failed_status(self):
-        runner = ConversationTurns(self.store, SimpleNamespace(run=AsyncMock(return_value=("session", "answer", None))))
+        async def call_tool(conversation, session, payload, *, package):
+            first = await package.trigger({})
+            self.assertEqual(await package.trigger({}), first)
+            return "session", "answer", None
+
+        runner = ConversationTurns(self.store, SimpleNamespace(run=AsyncMock(side_effect=call_tool)))
         with (
             patch.object(runner, "_package_request", return_value=("stage", "stage")),
-            patch("app.lark.conversation.JENKINS_CLIENT_POOL") as pool,
+            patch("app.agents.devops.v2.claude_tools.JENKINS_CLIENT_POOL") as pool,
         ):
             client = pool.get_jenkins_client.return_value
             for index, (content, failed) in enumerate((
@@ -182,6 +188,7 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["intent"], "package")
                     self.assertEqual(result["failed"], failed)
                     self.assertEqual(result["text"], content)
+                    self.assertEqual(client.trigger_jenkins_build.call_count, index + 1)
 
     async def test_bound_build_report_becomes_troubleshoot_result(self):
         bound = {

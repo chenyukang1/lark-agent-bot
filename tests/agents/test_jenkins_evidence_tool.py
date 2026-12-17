@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.agents.devops.v2 import claude_session
+from app.agents.devops.v2 import claude_tools
 
 _FULL = "a" * 40
 _SHORT = "abc123"
@@ -34,20 +34,20 @@ def config() -> SimpleNamespace:
 class JenkinsEvidenceToolTest(unittest.TestCase):
     def setUp(self):
         patchers = [
-            patch.object(claude_session, "get_codebase_configs", return_value={"api": config()}),
-            patch.object(claude_session, "JENKINS_CLIENT_POOL"),
-            patch.object(claude_session, "GitRepository"),
+            patch.object(claude_tools, "get_codebase_configs", return_value={"api": config()}),
+            patch.object(claude_tools, "JENKINS_CLIENT_POOL"),
+            patch.object(claude_tools, "GitRepository"),
         ]
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.client = claude_session.JENKINS_CLIENT_POOL.get_jenkins_client.return_value
+        self.client = claude_tools.JENKINS_CLIENT_POOL.get_jenkins_client.return_value
 
     def bound(self) -> dict:
         return {"build": None, "report": None, "pinned": False}
 
     def test_projects_lists_discovery_data_without_credentials(self):
-        output = json.loads(claude_session._read_jenkins({"op": "projects"}, self.bound()))
+        output = json.loads(claude_tools._read_jenkins({"op": "projects"}, self.bound()))
 
         self.assertEqual(output, [{
             "alias": "api",
@@ -61,7 +61,7 @@ class JenkinsEvidenceToolTest(unittest.TestCase):
         self.client.get_failed_build_metadata.return_value = dict(_REPORT)
 
         bound = self.bound()
-        output = json.loads(claude_session._read_jenkins({"op": "latest_failure", "alias": "api"}, bound))
+        output = json.loads(claude_tools._read_jenkins({"op": "latest_failure", "alias": "api"}, bound))
 
         self.assertEqual(bound["build"], {
             "alias": "api", "job": "API", "number": 842, "commits": [_FULL],
@@ -75,7 +75,7 @@ class JenkinsEvidenceToolTest(unittest.TestCase):
         self.client.get_job_info.return_value = {"lastFailedBuild": None}
 
         bound = self.bound()
-        output = claude_session._read_jenkins({"op": "latest_failure", "alias": "api"}, bound)
+        output = claude_tools._read_jenkins({"op": "latest_failure", "alias": "api"}, bound)
 
         self.assertIn("没有失败构建记录", output)
         self.assertIsNone(bound["build"])
@@ -84,7 +84,7 @@ class JenkinsEvidenceToolTest(unittest.TestCase):
     def test_build_reports_non_failure_status_verbatim(self):
         self.client.get_failed_build_metadata.return_value = "构建 #41 的状态不是 FAILURE: SUCCESS"
 
-        output = claude_session._read_jenkins({"op": "build", "alias": "api", "number": 41}, self.bound())
+        output = claude_tools._read_jenkins({"op": "build", "alias": "api", "number": 41}, self.bound())
 
         self.assertEqual(output, "构建 #41 的状态不是 FAILURE: SUCCESS")
 
@@ -94,13 +94,13 @@ class JenkinsEvidenceToolTest(unittest.TestCase):
 
         bound = self.bound()
         self.assertEqual(
-            claude_session._read_jenkins({"op": "log", "alias": "api", "number": 41}, bound),
+            claude_tools._read_jenkins({"op": "log", "alias": "api", "number": 41}, bound),
             "BUILD FAILURE\nerror",
         )
         self.client.get_build_console_output.assert_called_with(41)
 
         bound["build"] = {"alias": "api", "job": "API", "number": 842, "commits": []}
-        claude_session._read_jenkins({"op": "log"}, bound)
+        claude_tools._read_jenkins({"op": "log"}, bound)
         self.client.get_build_console_output.assert_called_with(842)
 
     def test_unknown_alias_and_unknown_operation_are_rejected(self):
@@ -111,4 +111,4 @@ class JenkinsEvidenceToolTest(unittest.TestCase):
         ):
             with self.subTest(args=args):
                 with self.assertRaises(ValueError):
-                    claude_session._read_jenkins(args, self.bound())
+                    claude_tools._read_jenkins(args, self.bound())
