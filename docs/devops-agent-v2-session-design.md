@@ -25,7 +25,7 @@
 
 Claude SDK 的 ID 是恢复会话的索引，实际对话记录保存在 SDK 的会话文件中。参见 [Claude SDK 会话恢复示例](https://platform.claude.com/cookbook/claude-agent-sdk-04-migrating-from-openai-agents-sdk)。
 
-运行时使用 Claude Agent SDK 的凭据。服务默认把 SQLite、会话文件和固定工作目录写到 `logs/v2-sessions/`，可用 `V2_SESSION_DIR` 覆盖。容器重启后需继续挂载同一目录，并保持容器内路径一致。一个目录由一个机器人进程使用。
+运行时使用 Claude Agent SDK 的凭据。服务默认把 SQLite、会话文件和固定工作目录写到 `data/sessions/`，可用 `SESSION_DIR` 覆盖。容器重启后需继续挂载同一目录，并保持容器内路径一致。一个目录由一个机器人进程使用。
 
 ## Jenkins 环境配置
 

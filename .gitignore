@@ -21,5 +21,6 @@ user_mapping.json
 codebase_configs.json
 jenkins.config
 
-# Runtime logs
+# Runtime
 logs/
+data/

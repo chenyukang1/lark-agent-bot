@@ -44,16 +44,16 @@ def get_session_queue() -> SessionQueue:
 
 @lru_cache(maxsize=1)
 def _create_queue() -> SessionQueue:
-    root = Path(os.getenv("V2_SESSION_DIR", "logs/v2-sessions")).resolve()
+    root = Path(os.getenv("SESSION_DIR", "data/sessions")).resolve()
     store = SessionStore(root / "sessions.sqlite3")
     conversation = ConversationTurns(store, ClaudeSession(root))
     return SessionQueue(store, conversation.process)
 
 
 class ConversationTurns:
-    def __init__(self, store: SessionStore, claude: ClaudeSession) -> None:
+    def __init__(self, store: SessionStore, session: ClaudeSession) -> None:
         self.store = store
-        self.claude = claude
+        self.session = session
 
     async def process(self, row) -> None:
         event = SessionEvent(**json.loads(row["event"]))
@@ -113,7 +113,7 @@ class ConversationTurns:
 
         session_id = self.store.session(event.conversation)
         try:
-            resumed_id, answer, bound = await self.claude.run(event.conversation, session_id, payload)
+            resumed_id, answer, bound = await self.session.run(event.conversation, session_id, payload)
         except Exception:
             if action:
                 logger.exception("打包结果无法写入 Claude 会话: turn=%s", row["id"])
@@ -215,7 +215,7 @@ class ConversationTurns:
         intro = (
             f"收到 Jenkins 构建失败通知 · {event.content} #{event.build_number}，等待分析..."
             if event.kind == "jenkins"
-            else "收到消息，等待处理..."
+            else "收到消息，正在思考中..."
         )
         response = get_lark_client().send_alarm_card(
             SendAlarmCardPayload(

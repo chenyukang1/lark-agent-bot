@@ -6,7 +6,6 @@ from collections import OrderedDict
 from app.agents import ddl_notice_agent
 from app.agents.devops.v2.session_queue import SessionEvent
 from app.config import resolve_codebase
-from app.lark import get_lark_client
 from app.lark.conversation import bot_id, get_session_queue
 from app.lark.users import resolve_commit_open_id, resolve_open_id
 from app.model import JenkinsBuildEvent
@@ -32,12 +31,19 @@ async def jenkins_failure_callback(event: JenkinsBuildEvent) -> None:
     config = event.codebase_confg or resolve_codebase(event.job_name)
 
     def enqueue() -> None:
-        get_session_queue().enqueue(SessionEvent(
-            bot=bot_id(), receive_type=receive_type, receive_id=notify_chat_id,
-            event_id=f"jenkins:{config.alias}:{config.jenkins_job_name}:{event.build_number}",
-            actor="Jenkins", kind="jenkins", content=config.jenkins_job_name,
-            alias=config.alias, build_number=event.build_number,
-        ))
+        get_session_queue().enqueue(
+            SessionEvent(
+                bot=bot_id(),
+                receive_type=receive_type,
+                receive_id=notify_chat_id,
+                event_id=f"jenkins:{config.alias}:{config.jenkins_job_name}:{event.build_number}",
+                actor="Jenkins",
+                kind="jenkins",
+                content=config.jenkins_job_name,
+                alias=config.alias,
+                build_number=event.build_number,
+            )
+        )
 
     await asyncio.to_thread(enqueue)
 
@@ -54,24 +60,18 @@ async def jenkins_start_callback(event: JenkinsBuildEvent) -> None:
     _running_builds.add(key)
     try:
         if key not in _pending_build_reports:
-            build_changes = await asyncio.to_thread(
-                collect_build_changes, event.codebase_confg, event.build_number
-            )
+            build_changes = await asyncio.to_thread(collect_build_changes, event.codebase_confg, event.build_number)
             commits: dict[str, list[str]] = {}
             github_repository = event.codebase_confg.github_repository
             for commit_id, detail in build_changes.commits.items():
                 if github_repository:
                     open_id = await asyncio.to_thread(resolve_commit_open_id, github_repository, commit_id)
                 else:
-                    open_id = await asyncio.to_thread(
-                        resolve_open_id, email=detail["email"], name=detail["name"]
-                    )
+                    open_id = await asyncio.to_thread(resolve_open_id, email=detail["email"], name=detail["name"])
                 if open_id:
                     commits.setdefault(open_id, []).append(commit_id)
 
-            reports = (
-                await ddl_notice_agent.review_code(event, commits) if commits else {}
-            )
+            reports = await ddl_notice_agent.review_code(event, commits) if commits else {}
             _pending_build_reports[key] = dict(reports)
 
         pending = _pending_build_reports[key]
