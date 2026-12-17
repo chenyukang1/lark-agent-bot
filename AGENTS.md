@@ -9,7 +9,7 @@
 ## Runtime paths and invariants
 
 - `main.py` delegates to `app/bootstrap.py`, which starts `app.webhook.app:app` in a background thread (port `8000` by default) and runs Feishu's WebSocket client. Feishu message/card events go to `app/lark/handlers.py` via the long connection; `/health` checks only the HTTP server, not Feishu or Jenkins.
-- Feishu chat and Jenkins failure diagnosis both use **DevOps V2**; V3 is a standalone harness (see `app/agents/devops/v3/README.md`). Jenkins HTTP routes dispatch through `app/lark/callback.py`. Keep external calls in their adapters and blocking Git/Jenkins/Feishu calls off the async event loops.
+- Feishu chat and Jenkins failure diagnosis both use **DevOps V2** (`app/lark/conversation.py` → `app/agents/devops/v2/claude_session.py`); V3 is a standalone harness (see `app/agents/devops/v3/README.md`). Chat turns have no intent classifier: Claude receives the raw message and binds Jenkins evidence itself through the read-only `jenkins` tool; packaging runs only for an explicit `/build <alias>`. Jenkins HTTP routes dispatch through `app/lark/callback.py`. Keep external calls in their adapters and blocking Git/Jenkins/Feishu calls off the async event loops.
 - Failure callbacks diagnose the event's exact `build_number`. Build-start DDL review runs only at `CHECKOUT_COMPLETED` and uses that build's `changeSet`/`changeSets`; preserve duplicate-callback handling. Rebuild tracking follows the queue into its resulting build and resolves the card only on `SUCCESS`.
 - `WEBHOOK_TOKEN`, when configured, is sent as `X-Webhook-Token`; existing Jenkins routes accept requests without a token when it is unset. `app/config.py` caches settings, so restart after config edits and clear that cache in tests that change its inputs.
 

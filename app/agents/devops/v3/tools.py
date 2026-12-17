@@ -38,9 +38,8 @@ def create_tools(configs: Mapping[str, CodebaseConfig]) -> list[BaseTool]:
 
     @tool
     def list_projects() -> list[dict]:
-        """列出可查询项目、语义说明和默认分支，不返回凭据。"""
-        return [{"alias": config.alias, "description": config.semantics_hit_rule,
-                 "default_branch": config.git_branch} for config in configs.values()]
+        """列出可查询项目及其默认分支。"""
+        return [{"alias": config.alias, "default_branch": config.git_branch} for config in configs.values()]
 
     @tool
     def resolve_revision(alias: str, revision: str = "") -> dict:

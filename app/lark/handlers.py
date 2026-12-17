@@ -9,7 +9,6 @@ from typing import Literal
 
 import lark_oapi as lark
 from lark_oapi.api.im.v1 import (
-    GetImageRequest,
     P2ImChatAccessEventBotP2pChatEnteredV1,
     P2ImMessageReceiveV1,
 )
@@ -18,9 +17,9 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
     P2CardActionTriggerResponse,
 )
 
-from app.agents import devopsAgentV2
-from app.agents.devops.router import DevopsRouterDecision
+from app.agents.devops.v2.session_queue import SessionEvent
 from app.agents.devops.v2.specialists.codebase import GitHubBuildReport
+from app.lark.conversation import bot_id, get_session_queue
 from app.lark.model import (
     SendAlarmCardPayload,
     SendMessagePayload,
@@ -39,176 +38,51 @@ card_states = {}
 
 
 @dataclass
-class AgentOutputResult:
+class ParsedBuildReport:
     open_id: str | None
-    decision: DevopsRouterDecision
     notify_content: str | None
     report_content: str
     status: Literal["success", "failed"]
 
 
 class P2ImMessageReceiveV1Handler:
-    def __init__(self) -> None:
-        self._lark_client = get_lark_client()
-        self.devops_agent = devopsAgentV2
-
     def handle(self, data: P2ImMessageReceiveV1) -> None:
-        if data.event is None:
+        event = data.event
+        if not event or not event.message or not event.sender or not event.sender.sender_id:
+            return
+        message = event.message
+        actor = event.sender.sender_id.open_id
+        group = message.chat_type == "group"
+        receive_type = "chat_id" if group else "open_id"
+        receive_id = message.chat_id if group else actor
+        if not actor or not receive_id or not message.message_id:
+            return
+        if event.sender.sender_type not in (None, "user"):
             return
 
-        if data.event.message is None:
+        kind = message.message_type
+        if kind not in ("text", "image"):
+            return
+        try:
+            value = json.loads(message.content)["text" if kind == "text" else "image_key"]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("empty message")
+        except ValueError, KeyError, TypeError:
+            logger.warning("无法解析飞书消息: message_id=%s", message.message_id)
             return
 
-        if data.event.message.message_type == "text":
-            chat_type = data.event.message.chat_type
-            chat_id = data.event.message.chat_id
-            open_id = data.event.sender.sender_id.open_id  # type: ignore
-            lark.logger.debug(f"open_id: {open_id}")
-
-            receive_id_type = "chat_id" if chat_type == "group" else "open_id"
-            receive_id = chat_id if chat_type == "group" else open_id
-
-            try:
-                text_content = json.loads(data.event.message.content)["text"]
-            except Exception as e:
-                lark.logger.error(f"文本消息解析失败, error: {e}")
-                self._lark_client.send_message(
-                    SendMessagePayload(
-                        receive_id_type=receive_id_type,
-                        receive_id=receive_id,
-                        msg_type="text",
-                        content=json.dumps({"text": "文本消息解析失败"}),
-                    ),
-                )
-                return
-
-            send_alarm_card_payload = SendAlarmCardPayload(
-                receive_id_type=receive_id_type,
+        get_session_queue().enqueue(
+            SessionEvent(
+                bot=bot_id(),
+                receive_type=receive_type,
                 receive_id=receive_id,
-                report_content="收到故障分析任务，正在分析中...",
+                event_id=message.message_id,
+                actor=actor,
+                kind=kind,
+                content=value,
+                reply_ids=tuple(dict.fromkeys(ref for ref in (message.parent_id, message.root_id) if ref)),
             )
-            create_message_resp = self._lark_client.send_alarm_card(
-                send_alarm_card_payload
-            )
-            card_message_id = create_message_resp.data.message_id  # type: ignore
-
-            agent_task = asyncio.create_task(
-                self.devops_agent.handle_user_query(
-                    chat_id,
-                    open_id,
-                    user_input=text_content,
-                    card_callback=lambda t: self._lark_client.update_alarm_card(
-                        UpdateAlarmCardPayload(
-                            message_id=card_message_id,
-                            report_type="processing",
-                            report_content=t,
-                        ),
-                    ),
-                )
-            )
-
-            agent_task.add_done_callback(
-                lambda t: handle_agent_output(
-                    card_message_id,
-                    receive_id_type,
-                    receive_id,
-                    t.result(),
-                )
-            )
-        elif data.event.message.message_type == "image":
-            chat_type = data.event.message.chat_type
-            chat_id = data.event.message.chat_id
-            open_id = data.event.sender.sender_id.open_id  # type: ignore
-
-            receive_id_type = "chat_id" if chat_type == "group" else "open_id"
-            receive_id = chat_id if chat_type == "group" else open_id
-
-            try:
-                image_key = json.loads(data.event.message.content)["image_key"]
-                image_bytes = self.download_image(image_key=image_key)
-            except (json.JSONDecodeError, KeyError, TypeError) as e:
-                lark.logger.error(f"图片消息解析失败, error: {e}")
-                self._lark_client.send_message(
-                    SendMessagePayload(
-                        receive_id_type=receive_id_type,
-                        receive_id=receive_id,
-                        msg_type="text",
-                        content=json.dumps(
-                            {
-                                "text": "图片消息解析失败\nparse image message failed, image key not found"
-                            }
-                        ),
-                    ),
-                )
-                return
-            except Exception as e:
-                lark.logger.exception("图片下载失败")
-                self._lark_client.send_message(
-                    SendMessagePayload(
-                        receive_id_type=receive_id_type,
-                        receive_id=receive_id,
-                        msg_type="text",
-                        content=json.dumps({"text": f"图片下载失败: {e}"}),
-                    ),
-                )
-                return
-
-            send_alarm_card_payload = SendAlarmCardPayload(
-                receive_id_type=receive_id_type,
-                receive_id=receive_id,
-                report_content="收到图片故障分析任务，正在识别图片内容...",
-            )
-            create_message_resp = self._lark_client.send_alarm_card(
-                send_alarm_card_payload
-            )
-            card_message_id = create_message_resp.data.message_id  # type: ignore
-
-            agent_task = asyncio.create_task(
-                self.devops_agent.handle_image_query(
-                    chat_id,
-                    open_id,
-                    image_bytes,
-                    card_callback=lambda t: self._lark_client.update_alarm_card(
-                        UpdateAlarmCardPayload(
-                            message_id=card_message_id,
-                            report_type="processing",
-                            report_content=t,
-                        ),
-                    ),
-                )
-            )
-            agent_task.add_done_callback(
-                lambda t: handle_agent_output(
-                    card_message_id,
-                    receive_id_type,
-                    receive_id,
-                    t.result(),
-                )
-            )
-        else:
-            self._lark_client.send_message(
-                SendMessagePayload(
-                    receive_id_type=data.event.message.chat_type,
-                    receive_id=data.event.message.chat_id,
-                    msg_type="text",
-                    content=json.dumps(
-                        {
-                            "text": "解析消息失败，请发送文本或图片消息\nparse message failed, please send text or image message"
-                        }
-                    ),
-                ),
-            )
-
-    def download_image(self, image_key: str) -> bytes:
-        request = GetImageRequest.builder().image_key(image_key).build()
-        response = get_lark_client().im.v1.image.get(request)
-
-        if not response.success():
-            raise Exception(
-                f"client.im.v1.image.get failed, code: {response.code}, msg: {response.msg}, log_id: {response.get_log_id()}"
-            )
-
-        return response.data.content
+        )
 
 
 class P2ImChatAccessEventBotP2PChatEnteredV1Handler:
@@ -302,37 +176,49 @@ class P2CardActionTriggerHandler:
             jenkins_client = JENKINS_CLIENT_POOL.get_jenkins_client(alias=alias)
             queue_id = jenkins_client.queue_build()
             self._tracker.record_queued(
-                card_message_id=message_id, alias=alias, open_id=open_id,
-                report_content=report_content, alarm_time=alarm_time,
-                source_build_number=source_build_number, queue_id=queue_id,
+                card_message_id=message_id,
+                alias=alias,
+                open_id=open_id,
+                report_content=report_content,
+                alarm_time=alarm_time,
+                source_build_number=source_build_number,
+                queue_id=queue_id,
             )
             try:
                 self._lark_client.send_alarm_card(
                     SendAlarmCardPayload(
-                        receive_id_type="open_id", receive_id=open_id,
+                        receive_id_type="open_id",
+                        receive_id=open_id,
                         report_content=f"Jenkins 重建已进入队列 #{queue_id}，等待构建结果。",
                     )
                 )
             except Exception:
                 logger.exception("重建入队通知发送失败: message_id=%s", message_id)
-            self._monitor_rebuild({
-                "card_message_id": message_id, "alias": alias,
-                "open_id": open_id, "report_content": report_content,
-                "alarm_time": alarm_time, "queue_id": queue_id,
-                "result": None,
-            })
+            self._monitor_rebuild(
+                {
+                    "card_message_id": message_id,
+                    "alias": alias,
+                    "open_id": open_id,
+                    "report_content": report_content,
+                    "alarm_time": alarm_time,
+                    "queue_id": queue_id,
+                    "result": None,
+                }
+            )
         except JenkinsBuildBusyError as exc:
             card_states[message_id] = {
-                "alias": alias, "report_content": report_content,
-                "alarm_time": alarm_time, "source_build_number": source_build_number,
+                "alias": alias,
+                "report_content": report_content,
+                "alarm_time": alarm_time,
+                "source_build_number": source_build_number,
             }
             try:
                 self._lark_client.send_message(
                     SendMessagePayload(
-                        receive_id_type="open_id", receive_id=open_id,
-                        msg_type="text", content=json.dumps(
-                            {"text": f"触发 Jenkins 重建失败：{exc}"}, ensure_ascii=False
-                        ),
+                        receive_id_type="open_id",
+                        receive_id=open_id,
+                        msg_type="text",
+                        content=json.dumps({"text": f"触发 Jenkins 重建失败：{exc}"}, ensure_ascii=False),
                     )
                 )
             except Exception:
@@ -353,8 +239,10 @@ class P2CardActionTriggerHandler:
                 outcome = client.wait_for_build_result(attempt["queue_id"])
                 result = outcome["result"]
                 self._tracker.record_result(
-                    message_id, build_number=outcome["build_number"],
-                    build_url=outcome["build_url"], result=result,
+                    message_id,
+                    build_number=outcome["build_number"],
+                    build_url=outcome["build_url"],
+                    result=result,
                 )
             else:
                 outcome = attempt
@@ -368,13 +256,15 @@ class P2CardActionTriggerHandler:
                 result_message += f"\n构建链接：{outcome['build_url']}"
             self._lark_client.send_alarm_card(
                 SendAlarmCardPayload(
-                    receive_id_type="open_id", receive_id=attempt["open_id"],
+                    receive_id_type="open_id",
+                    receive_id=attempt["open_id"],
                     report_content=result_message,
                 )
             )
             if result == "SUCCESS":
                 self._lark_client.mark_rebuild_card_resolved(
-                    message_id, report_content=attempt["report_content"],
+                    message_id,
+                    report_content=attempt["report_content"],
                     alarm_time=attempt["alarm_time"],
                 )
             self._tracker.mark_notified(message_id)
@@ -383,7 +273,8 @@ class P2CardActionTriggerHandler:
             try:
                 self._lark_client.send_alarm_card(
                     SendAlarmCardPayload(
-                        receive_id_type="open_id", receive_id=attempt["open_id"],
+                        receive_id_type="open_id",
+                        receive_id=attempt["open_id"],
                         report_content=(
                             f"Jenkins 队列 #{attempt['queue_id']} 的结果暂时无法确认。"
                             "故障卡片仍待处理，请查看 Jenkins 构建状态。"
@@ -394,20 +285,21 @@ class P2CardActionTriggerHandler:
                 logger.exception("重建跟踪异常通知发送失败: message_id=%s", message_id)
 
 
-def handle_agent_output(
+def deliver_build_report(
     card_message_id: str,
     receive_id_type: str,
     receive_id: str,
-    agent_output: tuple[DevopsRouterDecision, str | GitHubBuildReport],
+    content: str | GitHubBuildReport,
     *,
+    alias: str,
     source_build_number: int | None = None,
 ) -> None:
-    output_result = parse_agent_output(agent_output)
+    output_result = parse_build_report(content)
     lark_client = get_lark_client()
 
     update_alarm_card_payload = UpdateAlarmCardPayload(
         message_id=card_message_id,
-        report_type=output_result.decision.intent,
+        report_type="troubleshoot",
         report_content=output_result.report_content,
         status=output_result.status,
     )
@@ -424,9 +316,7 @@ def handle_agent_output(
         )
 
     if output_result.open_id:
-        alarm_time = datetime.now(timezone(timedelta(hours=8))).strftime(
-            "%Y-%m-%d %H:%M:%S (UTC+8)"
-        )
+        alarm_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
         send_rebuild_card_payload = SendRebuildCardPayload(
             open_id=output_result.open_id,
             report_content=output_result.report_content,
@@ -436,20 +326,17 @@ def handle_agent_output(
         if response.data and response.data.message_id:
             card_states[response.data.message_id] = {
                 "report_content": output_result.report_content,
-                "alias": output_result.decision.alias,
+                "alias": alias,
                 "alarm_time": alarm_time,
                 "source_build_number": source_build_number,
             }
 
 
-def parse_agent_output(
-    agent_output: tuple[DevopsRouterDecision, str | GitHubBuildReport],
-) -> AgentOutputResult:
-    decision, content = agent_output
+def parse_build_report(content: str | GitHubBuildReport) -> ParsedBuildReport:
     if isinstance(content, GitHubBuildReport):
         open_id = content.author_open_id or None
         notification = _mention_notification(f'<at user_id="{open_id}"></at>') if open_id else None
-        return AgentOutputResult(open_id, decision, notification, content.content, "success")
+        return ParsedBuildReport(open_id, notification, content.content, "success")
 
     try:
         metadata_matches = re.findall(r"\$\$METADATA:(.*?)\$\$", content)
@@ -458,9 +345,7 @@ def parse_agent_output(
             try:
                 metadata = json.loads(metadata_matches[0])
             except json.JSONDecodeError as e:
-                logger.error(
-                    "解析 METADATA 失败: %s, error: %s", metadata_matches[0], e
-                )
+                logger.error("解析 METADATA 失败: %s, error: %s", metadata_matches[0], e)
                 raise ValueError("解析 METADATA 失败")
 
             open_id, notify_content = _build_notify_content(metadata)
@@ -470,17 +355,13 @@ def parse_agent_output(
             open_id, notify_content = None, None
             report_content = content
 
-        status = (
-            "failed"
-            if decision.intent == "package" and content.startswith("触发 Jenkins 打包失败:")
-            else "success"
-        )
+        status = "success"
     except Exception as e:
         logger.exception("agent执行失败")
         open_id, notify_content = None, None
         report_content = f"分析失败: {e}"
         status = "failed"
-    return AgentOutputResult(open_id, decision, notify_content, report_content, status)
+    return ParsedBuildReport(open_id, notify_content, report_content, status)
 
 
 def _build_notify_content(metadata: dict):
@@ -498,10 +379,4 @@ def _build_notify_content(metadata: dict):
 
 
 def _mention_notification(feishu_at_tag: str) -> str:
-    return json.dumps(
-        {
-            "text": (
-                f"{feishu_at_tag} 同学，你提交的代码引发了最新的 Jenkins 构建失败，请尽快修复"
-            )
-        }
-    )
+    return json.dumps({"text": (f"{feishu_at_tag} 同学，你提交的代码引发了最新的 Jenkins 构建失败，请尽快修复")})
