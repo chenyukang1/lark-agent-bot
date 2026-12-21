@@ -43,6 +43,12 @@ if [ ! -f "codebase_configs.json" ]; then
     config_not_set=true
 fi
 
+if [ ! -f "jenkins.config" ]; then
+    (umask 077; cat jenkins.config.example > jenkins.config)
+    echo "jenkins.config has been created. Configure the Jenkins environments before starting the bot."
+    config_not_set=true
+fi
+
 if [ "$config_not_set" = true ]; then
     echo "Please configure the related environment variables and try again."
     exit 1

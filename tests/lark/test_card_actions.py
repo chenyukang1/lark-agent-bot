@@ -200,17 +200,6 @@ class CardActionTest(unittest.IsolatedAsyncioTestCase):
 
 
 class RebuildCardUpdateTest(unittest.TestCase):
-    def test_package_rejection_has_failed_status(self):
-        decision = handlers.DevopsRouterDecision(intent="package", alias="stage")
-        for content, expected in (
-            ("触发 Jenkins 打包失败: 构建 #42 正在执行", "failed"),
-            ("已触发 Jenkins 打包任务【stage】", "success"),
-        ):
-            with self.subTest(content=content):
-                result = handlers.parse_agent_output((decision, content))
-                self.assertEqual(result.status, expected)
-                self.assertEqual(result.report_content, content)
-
     def test_background_card_update_preserves_report_and_alarm_time(self):
         client = object.__new__(LarkClient)
         client.rebuild_card_id = "rebuild_template"

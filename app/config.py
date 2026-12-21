@@ -4,22 +4,25 @@ from functools import lru_cache
 from pathlib import Path
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 _DEFAULT_PATH = Path(__file__).resolve().parent.parent / "codebase_configs.json"
 
 
-class CodebaseConfig(BaseModel):
-    alias: str = Field(description="别名")
-    jenkins_job_name: str = Field(description="Jenkins Job 名称")
+class JenkinsCredentials(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     jenkins_url: str = Field(description="Jenkins URL")
     jenkins_user: str = Field(description="Jenkins Username")
     jenkins_token: str = Field(description="Jenkins Token")
+
+
+class CodebaseConfig(JenkinsCredentials):
+    alias: str = Field(description="别名")
+    jenkins_job_name: str = Field(description="Jenkins Job 名称")
+    jenkins_env: str | None = None
     project_path: str = Field(description="本地 Git 项目路径")
     git_branch: str = Field(description="Git 分支名称")
-    semantics_hit_rule: str = Field(
-        description="语义命中规则，用于判断用户输入是否命中该配置"
-    )
     github_repository: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$",
@@ -30,6 +33,19 @@ class CodebaseConfig(BaseModel):
 def _config_path() -> Path:
     path = os.getenv("CODEBASE_CONFIGS_PATH", _DEFAULT_PATH)
     return Path(path)
+
+
+def _load_jenkins_environments(codebase_path: Path) -> dict[str, JenkinsCredentials]:
+    path = Path(os.getenv("JENKINS_CONFIG_PATH", codebase_path.with_name("jenkins.config")))
+    if not path.is_file():
+        raise ValueError(f"Jenkins 配置文件不存在: {path}")
+    with path.open(encoding="utf-8") as file:
+        data = json.load(file)
+    try:
+        return TypeAdapter(dict[str, JenkinsCredentials]).validate_python(data)
+    except ValidationError as exc:
+        fields = ", ".join(".".join(map(str, error["loc"])) for error in exc.errors(include_input=False))
+        raise ValueError(f"Jenkins 配置字段无效: {fields} ({path})") from None
 
 
 def load_codebase_configs() -> dict[str, CodebaseConfig]:
@@ -43,7 +59,28 @@ def load_codebase_configs() -> dict[str, CodebaseConfig]:
     if not isinstance(data, list):
         raise TypeError(f"Codebase 配置文件格式错误，根节点必须是数组: {path}")
 
-    configs = TypeAdapter(list[CodebaseConfig]).validate_python(data)
+    environments = None
+    resolved = []
+    for item in data:
+        if not isinstance(item, dict) or "jenkins_env" not in item:
+            resolved.append(item)
+            continue
+        alias = item.get("alias")
+        env = item["jenkins_env"]
+        if not isinstance(env, str) or not env.strip():
+            raise ValueError(f"项目 {alias!r} 需要有效的 jenkins_env")
+        if JenkinsCredentials.model_fields.keys() & item.keys():
+            raise ValueError(f"项目 {alias!r} 同时设置了 jenkins_env 和内联 Jenkins 账户配置")
+        if environments is None:
+            environments = _load_jenkins_environments(path)
+        if env not in environments:
+            raise ValueError(f"项目 {alias!r} 引用了不存在的 Jenkins 环境 {env!r}")
+        resolved.append({**item, **environments[env].model_dump()})
+    try:
+        configs = TypeAdapter(list[CodebaseConfig]).validate_python(resolved)
+    except ValidationError as exc:
+        fields = ", ".join(".".join(map(str, error["loc"])) for error in exc.errors(include_input=False))
+        raise ValueError(f"Codebase 配置字段无效: {fields} ({path})") from None
     result = {config.alias: config for config in configs}
 
     if len(result) != len(configs):
@@ -65,12 +102,8 @@ def get_config() -> dict:
     }
 
 
-def get_semantics_hit_rule_prompt() -> str:
-    prompt = ""
-    for codebase_config in get_config()["codebase_configs"].values():
-        prompt += f"如果用户输入 {codebase_config.semantics_hit_rule}，则输出 {codebase_config.alias}\n"
-    prompt += "如果用户输入不命中任何语义命中规则，则输出空字符串"
-    return prompt
+def get_codebase_configs() -> dict[str, CodebaseConfig]:
+    return get_config()["codebase_configs"]
 
 
 def resolve_codebase(job_name: str) -> CodebaseConfig:

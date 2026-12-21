@@ -4,6 +4,7 @@ import lark_oapi
 from dotenv import load_dotenv
 
 from app.lark import get_lark_client
+from app.lark.conversation import get_session_queue
 from app.lark.handlers import (
     P2CardActionTriggerHandler,
     P2ImChatAccessEventBotP2PChatEnteredV1Handler,
@@ -32,6 +33,7 @@ def main():
     load_dotenv()
     setup_logging()
     load_user_mapping()
+    get_session_queue().start()
     start_webhook_server()
 
     # Create API client for sending messages

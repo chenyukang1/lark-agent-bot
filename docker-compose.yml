@@ -11,3 +11,4 @@ services:
       - ./logs:/app/logs
       - ./user_mapping.json:/app/user_mapping.json
       - ./codebase_configs.json:/app/codebase_configs.json
+      - ./jenkins.config:/app/jenkins.config:ro

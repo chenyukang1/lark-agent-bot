@@ -7,4 +7,5 @@ logs
 .vscode
 user_mapping.json
 codebase_configs.json
+jenkins.config
 docker-compose.yml

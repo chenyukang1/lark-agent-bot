@@ -5,7 +5,6 @@ from threading import Lock
 
 from app.agents.code_review.ddl_notice import DDLNoticeAgent
 from app.agents.devops.v1.agent import DevopsAgentV1
-from app.agents.devops.v2.agent import DevopsAgentV2
 
 
 class _LazyAgent:
@@ -25,5 +24,4 @@ class _LazyAgent:
 
 
 devopsAgentV1 = _LazyAgent(DevopsAgentV1)
-devopsAgentV2 = _LazyAgent(DevopsAgentV2)
 ddl_notice_agent = _LazyAgent(DDLNoticeAgent)

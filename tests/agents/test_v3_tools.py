@@ -27,7 +27,7 @@ class CodeToolsTest(unittest.TestCase):
         self.config = CodebaseConfig(
             alias="api", jenkins_job_name="api-build", jenkins_url="https://example.test",
             jenkins_user="private-user", jenkins_token="private-token",
-            project_path=str(self.root), git_branch="main", semantics_hit_rule="API 服务",
+            project_path=str(self.root), git_branch="main",
         )
         self.tools = {tool.name: tool for tool in create_tools({"api": self.config})}
 
