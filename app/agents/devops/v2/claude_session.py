@@ -4,7 +4,11 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
+import shutil
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from unicodedata import normalize
 from uuid import UUID
 
 from claude_agent_sdk import (
@@ -17,8 +21,10 @@ from claude_agent_sdk import (
     ToolUseBlock,
     create_sdk_mcp_server,
 )
+from claude_agent_sdk._internal.sessions import _sanitize_path
 
-from app.agents.devops.v2.claude_tools import PackageRequest, create_evidence_tools
+from app.agents.devops.v2.claude_tools import create_evidence_tools
+from app.agents.devops.v2.session_queue import SessionStore
 
 SYSTEM_PROMPT = """
 你是飞书里的 DevOps 助手。每轮输入为 JSON，区分发言人和 Jenkins 系统事件。
@@ -31,8 +37,8 @@ latest_failure 确认最近一次失败并绑定构建，
 build 查询指定失败构建和 changeSet，log 读取日志。生成失败报告前先读日志。
 本轮已有 build 时，始终沿用该项目和构建号。
 查看代码前先用 repository 工具；证据不足时说明缺口，不编造文件、版本或执行结果。
-用户要求触发打包时，提示使用 /build <alias> 命令。如果本轮已提供 trigger_jenkins_build 工具，
-调用它执行当前命令，以实际工具结果回答。其他工具只用于调查。
+当前发言是 /build <alias>、/rebuild <alias> 或 /打包 <alias> 时，调用 trigger_jenkins_build，
+传入命令里的项目并按实际工具结果回答。其他打包请求请提示用户使用 /build <alias> 命令。
 """
 
 logger = logging.getLogger(__name__)
@@ -44,9 +50,36 @@ class SessionUnavailable(Exception):
 
 
 class ClaudeSession:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, store: SessionStore | None = None) -> None:
         self.root = root.resolve()
         self.config = self.root / "claude"
+        self.store = store
+
+    def _prepare_resume(self, cwd: Path, session_id: str) -> None:
+        try:
+            name = str(UUID(session_id)) + ".jsonl"
+        except ValueError as exc:
+            raise SessionUnavailable from exc
+
+        projects = self.config / "projects"
+        # Claude CLI namespaces transcripts by the canonical working directory.
+        target = projects / _sanitize_path(normalize("NFC", str(cwd))) / name
+        if target.is_file():
+            return
+        sources = [path for path in projects.glob(f"*/{name}") if path.is_file()]
+        if len(sources) != 1:
+            raise SessionUnavailable
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with sources[0].open("rb") as source, NamedTemporaryFile(dir=target.parent) as staged:
+            shutil.copyfileobj(source, staged)
+            staged.flush()
+            try:
+                os.link(staged.name, target)
+            except FileExistsError:
+                if not target.is_file():
+                    raise SessionUnavailable from None
+        logger.info("Claude transcript made available in the current workspace")
 
     async def run(
         self,
@@ -54,22 +87,20 @@ class ClaudeSession:
         session_id: str | None,
         payload: dict,
         *,
-        package: PackageRequest | None = None,
+        turn_id: int | None = None,
     ) -> tuple[str, str, dict | None]:
         key = hashlib.sha256(conversation.encode()).hexdigest()
         cwd = self.root / "workspaces" / key
         cwd.mkdir(parents=True, exist_ok=True)
         self.config.mkdir(parents=True, exist_ok=True)
         if session_id:
-            try:
-                name = str(UUID(session_id)) + ".jsonl"
-            except ValueError as exc:
-                raise SessionUnavailable from exc
-            if not any(self.config.glob(f"projects/*/{name}")):
-                raise SessionUnavailable
+            await asyncio.to_thread(self._prepare_resume, cwd, session_id)
 
         bound = {"build": payload.get("build"), "report": None, "pinned": bool(payload.get("build"))}
-        evidence_tools = create_evidence_tools(bound, package)
+        evidence_tools = create_evidence_tools(
+            bound, source=payload.get("source", ""),
+            text=payload.get("text", ""), store=self.store, turn_id=turn_id,
+        )
         allowed_names = {f"mcp__{_EVIDENCE_SERVER}__{tool.name}" for tool in evidence_tools}
 
         async def authorize_tool(name, _args, _context):

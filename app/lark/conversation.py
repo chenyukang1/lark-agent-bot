@@ -12,7 +12,7 @@ from threading import Lock
 from lark_oapi.api.im.v1 import GetImageRequest
 
 from app.agents.devops.v2.claude_session import ClaudeSession, SessionUnavailable
-from app.agents.devops.v2.claude_tools import PackageRequest
+from app.agents.devops.v2.claude_tools import package_result
 from app.agents.devops.v2.session_queue import SessionEvent, SessionQueue, SessionStore
 from app.agents.devops.v2.specialists.codebase import (
     METADATA_TAG,
@@ -31,7 +31,6 @@ logger = logging.getLogger(__name__)
 _queue_lock = Lock()
 
 _REPORT_HEADER = "## 🚨 Jenkins构建信息"
-_PACKAGE_COMMAND = re.compile(r"^\s*/(?:build|rebuild|打包)\s+(\S+)\s*$", re.IGNORECASE)
 
 
 def bot_id() -> str:
@@ -47,7 +46,7 @@ def get_session_queue() -> SessionQueue:
 def _create_queue() -> SessionQueue:
     root = Path(os.getenv("SESSION_DIR", "data/sessions")).resolve()
     store = SessionStore(root / "sessions.sqlite3")
-    conversation = ConversationTurns(store, ClaudeSession(root))
+    conversation = ConversationTurns(store, ClaudeSession(root, store))
     return SessionQueue(store, conversation.process)
 
 
@@ -82,7 +81,6 @@ class ConversationTurns:
         payload = {"source": event.kind, "actor": event.actor, "reply_to": event.reply_ids}
         report = None
         build = json.loads(row["build"]) if row["build"] else self.store.reply_build(event)
-        package = None
         if event.kind == "jenkins":
             report, build = await self._load_build(event.alias, event.build_number)
             payload["text"] = "分析 Jenkins 失败构建并生成报告。"
@@ -91,14 +89,6 @@ class ConversationTurns:
             payload["text"] = text
             if event.kind == "image":
                 return self.store.session(event.conversation), self._result("暂不支持图像输入", failed=True)
-            name, alias = self._package_request(text)
-            if name and alias is None:
-                available = "、".join(get_config()["codebase_configs"])
-                return self.store.session(event.conversation), self._result(
-                    f"无法唯一识别项目 `{name}`，请指定项目别名：{available}", failed=True
-                )
-            if alias:
-                package = PackageRequest(self.store, row["id"], alias)
         if build:
             build = {key: build[key] for key in ("alias", "job", "number", "commits")}
             self.store.build(row["id"], build)
@@ -110,16 +100,15 @@ class ConversationTurns:
         session_id = self.store.session(event.conversation)
         try:
             resumed_id, answer, bound = await self.session.run(
-                event.conversation, session_id, payload, package=package
+                event.conversation, session_id, payload, turn_id=row["id"]
             )
         except Exception:
-            if package and (action := package.result()):
+            if action := package_result(self.store, row["id"]):
                 logger.exception("打包结果无法写入 Claude 会话: turn=%s", row["id"])
                 return session_id, self._result(action, intent="package", failed=not action.startswith("已触发"))
             raise
 
-        if package:
-            action = package.result() or "本轮未调用 Jenkins 打包工具，尚未提交构建。"
+        if action := package_result(self.store, row["id"]):
             result = self._result(action, intent="package", failed=not action.startswith("已触发"))
         elif build and isinstance(report, dict):
             result = self._report_result(await format_build_report(report, answer), build)
@@ -134,19 +123,6 @@ class ConversationTurns:
                 METADATA_TAG.sub("", answer).strip(), intent="troubleshoot" if build else "general_qa"
             )
         return resumed_id, result
-
-    @staticmethod
-    def _package_request(text: str) -> tuple[str, str | None]:
-        """Parse an explicit packaging command; unknown names never trigger a build."""
-        match = _PACKAGE_COMMAND.match(text)
-        if not match:
-            return "", None
-        name = match.group(1)
-        configs = get_config()["codebase_configs"]
-        if name in configs:
-            return name, name
-        matches = [alias for alias, config in configs.items() if name == config.jenkins_job_name]
-        return name, matches[0] if len(matches) == 1 else None
 
     @staticmethod
     def _report_result(formatted, build: dict) -> dict:

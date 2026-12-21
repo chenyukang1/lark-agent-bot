@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
 from functools import partial
 
 from claude_agent_sdk import tool
@@ -16,35 +15,50 @@ from app.tools import JENKINS_CLIENT_POOL
 from app.tools.git import GitRepository
 
 logger = logging.getLogger(__name__)
+_PACKAGE_COMMAND = re.compile(r"\s*/(?:build|rebuild|打包)\s+(\S+)\s*", re.IGNORECASE)
 
 
-@dataclass(frozen=True)
-class PackageRequest:
-    store: SessionStore
-    turn_id: int
-    alias: str
-
-    def result(self) -> str | None:
-        result = self.store.action_result(self.turn_id)
-        if result == "submitting":
-            return "无法确认打包请求是否已提交，请先在 Jenkins 核对队列。"
-        return result
-
-    async def trigger(self, _args: dict) -> dict:
-        if self.store.reserve_action(self.turn_id):
-            # Record the attempt before calling Jenkins so recovery cannot submit it twice.
-            client = await asyncio.to_thread(JENKINS_CLIENT_POOL.get_jenkins_client, self.alias)
-            result = await asyncio.to_thread(client.trigger_jenkins_build)
-            self.store.action(self.turn_id, result)
-        else:
-            result = self.result() or "无法取得本轮打包结果。"
-        return {
-            "content": [{"type": "text", "text": result}],
-            "isError": not result.startswith("已触发"),
-        }
+def package_result(store: SessionStore, turn_id: int) -> str | None:
+    result = store.action_result(turn_id)
+    if result == "submitting":
+        return "无法确认打包请求是否已提交，请先在 Jenkins 核对队列。"
+    return result
 
 
-def create_evidence_tools(bound: dict, package: PackageRequest | None = None):
+def _package_response(result: str) -> dict:
+    return {"content": [{"type": "text", "text": result}], "isError": not result.startswith("已触发")}
+
+
+async def _trigger_jenkins_build(
+    args: dict, *, source: str, text: str, store: SessionStore | None, turn_id: int | None,
+) -> dict:
+    match = _PACKAGE_COMMAND.fullmatch(text) if source == "text" else None
+    if not match or store is None or turn_id is None:
+        return _package_response("请在当前飞书消息中发送 /build <项目别名>。")
+
+    name = match[1]
+    configs = get_codebase_configs()
+    matches = [name] if name in configs else [
+        alias for alias, config in configs.items() if name == config.jenkins_job_name
+    ]
+    if len(matches) != 1:
+        return _package_response(f"无法唯一识别项目 {name}，请使用项目别名。")
+    alias = matches[0]
+    if args.get("alias") not in (name, alias):
+        return _package_response("工具目标与当前打包命令指定的项目不一致。")
+
+    # Reserve this turn before calling Jenkins so retries cannot submit it again.
+    if not store.reserve_action(turn_id):
+        return _package_response(package_result(store, turn_id) or "无法取得本轮打包结果。")
+    client = await asyncio.to_thread(JENKINS_CLIENT_POOL.get_jenkins_client, alias)
+    result = await asyncio.to_thread(client.trigger_jenkins_build)
+    store.action(turn_id, result)
+    return _package_response(result)
+
+
+def create_evidence_tools(
+    bound: dict, *, source: str, text: str, store: SessionStore | None = None, turn_id: int | None = None,
+):
     repository = tool(
         "repository",
         "Read configured Git repositories. op: projects, list, search (value is literal text), "
@@ -68,15 +82,13 @@ def create_evidence_tools(bound: dict, package: PackageRequest | None = None):
             "required": ["op"],
         },
     )(partial(_jenkins, bound=bound))
-    tools = [repository, jenkins]
-    if package is not None:
-        tools.append(tool(
-            "trigger_jenkins_build",
-            f"Submit the current user's explicit Jenkins build request for {package.alias}. "
-            "The target is fixed by the application. Call this tool once and use its actual result.",
-            {"type": "object", "properties": {}, "additionalProperties": False},
-        )(package.trigger))
-    return tools
+    build = tool(
+        "trigger_jenkins_build",
+        "Submit an explicit /build, /rebuild or /打包 command in the current message. "
+        "Pass the project alias or Job name from that command.",
+        {"alias": str},
+    )(partial(_trigger_jenkins_build, source=source, text=text, store=store, turn_id=turn_id))
+    return [repository, jenkins, build]
 
 
 async def _repository(args: dict, *, bound: dict) -> dict:

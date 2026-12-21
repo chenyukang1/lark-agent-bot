@@ -20,12 +20,12 @@
 2. 第一次运行时，从 Claude SDK 的 `ResultMessage.session_id` 取得会话 ID，在 SQLite 中保存会话键与该 ID 的映射。下一轮用 `ClaudeAgentOptions(resume=session_id)` 恢复，只发送本轮输入和发言人信息。
 3. Jenkins 事件包含项目、Job 和确切的构建号。应用加载构建元数据与 changeSet，Claude 用本地 `jenkins` 工具的 `log` 操作按需读取日志，再结合 Git 证据分析。报告卡片绑定该次构建，回复旧卡片时仍以卡片指向的构建为准。
 4. 本地 `jenkins` 工具通过 Jenkins REST API 查询。使用 `jobs` 查询各配置账号实际可见的 Job，使用 `projects` 查看机器人配置的项目。通过 `latest_failure` 或 `build` 可确认要分析的构建。该工具无需在 Jenkins 上安装插件。
-5. 触发打包只接受显式命令 `/build <alias>`，也接受 `/rebuild`、`/打包` 和唯一匹配的 Jenkins Job 名。应用解析并固定目标后，仅在本轮注册 `trigger_jenkins_build` 工具。队列先记录提交尝试，重复调用或重启恢复时不会重新提交同一条消息。
+5. Claude 根据原始消息决定是否调用 `trigger_jenkins_build`。工具校验本轮用户消息的显式命令 `/build <alias>`，也接受 `/rebuild`、`/打包` 和唯一匹配的 Jenkins Job 名。队列先记录提交尝试，重复调用或重启恢复时不会重新提交同一条消息。
 6. 每个会话使用固定的 Claude 工作目录。原会话需要访问不同仓库时，由应用根据本轮的项目与版本提供所需证据。SQLite 和 Claude SDK 的会话文件都放在持久卷上。会话文件丢失时，明确提示原调查记录无法恢复。
 
 Claude SDK 的 ID 是恢复会话的索引，实际对话记录保存在 SDK 的会话文件中。参见 [Claude SDK 会话恢复示例](https://platform.claude.com/cookbook/claude-agent-sdk-04-migrating-from-openai-agents-sdk)。
 
-运行时使用 Claude Agent SDK 的凭据。服务默认把 SQLite、会话文件和固定工作目录写到 `data/sessions/`，可用 `SESSION_DIR` 覆盖。容器重启后需继续挂载同一目录，并保持容器内路径一致。一个目录由一个机器人进程使用。
+运行时使用 Claude Agent SDK 的凭据。服务默认把 SQLite、会话文件和固定工作目录写到 `data/sessions/`，可用 `SESSION_DIR` 覆盖。移动存储目录时需要同时保留 SQLite 和 `claude/projects/`。首次恢复会话时，服务会把唯一匹配的旧 transcript 复制到当前工作目录对应的位置。一个目录由一个机器人进程使用。
 
 ## Jenkins 环境配置
 

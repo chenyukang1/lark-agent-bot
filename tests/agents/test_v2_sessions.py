@@ -11,6 +11,7 @@ from claude_agent_sdk import ResultMessage
 from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 
 from app.agents.devops.v2.claude_session import ClaudeSession, SessionUnavailable
+from app.agents.devops.v2.claude_tools import create_evidence_tools
 from app.agents.devops.v2.session_queue import SessionEvent, SessionStore
 from app.lark import callback, handlers
 from app.lark.conversation import ConversationTurns
@@ -32,8 +33,7 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         history = {}
         observed = []
 
-        async def claude_run(conversation, session, payload, *, package):
-            self.assertIsNone(package)
+        async def claude_run(conversation, session, payload, *, turn_id):
             observed.append((conversation, session, payload))
             if session is None:
                 session = str(uuid4())
@@ -122,55 +122,61 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
                 await agent.run("group", session, {"text": "second"})
             transcript = self.root / "claude" / "projects" / "folder" / f"{session}.jsonl"
             transcript.parent.mkdir(parents=True)
-            transcript.touch()
+            transcript.write_text("legacy transcript", encoding="utf-8")
             await agent.run("group", session, {"text": "second"})
 
+        relocated, = [path for path in transcript.parent.parent.glob(f"*/{transcript.name}") if path != transcript]
+        self.assertEqual(relocated.read_text(encoding="utf-8"), "legacy transcript")
+        self.assertTrue(transcript.is_file())
         self.assertEqual(seen[0].cwd, seen[1].cwd)
         self.assertEqual(seen[1].resume, session)
         self.assertEqual(seen[1].tools, [])
 
-    def test_package_command_is_explicit_and_unknown_alias_is_rejected(self):
-        configs = {"api": SimpleNamespace(alias="api", jenkins_job_name="API")}
-        with patch(
-            "app.lark.conversation.get_config",
-            return_value={"codebase_configs": configs},
-        ):
-            self.assertEqual(ConversationTurns._package_request("/build api"), ("api", "api"))
-            self.assertEqual(ConversationTurns._package_request("/打包 API"), ("API", "api"))
-            self.assertEqual(ConversationTurns._package_request("/build missing"), ("missing", None))
-            self.assertEqual(ConversationTurns._package_request("帮我打包 api"), ("", None))
+    def package_tool(self, payload, turn_id):
+        tools = create_evidence_tools(
+            {}, source=payload["source"], text=payload["text"], store=self.store, turn_id=turn_id,
+        )
+        return next(tool for tool in tools if tool.name == "trigger_jenkins_build")
 
-    async def test_unknown_package_alias_answers_without_running_claude(self):
-        agent = SimpleNamespace(run=AsyncMock())
+    async def test_jenkins_tool_rejects_unknown_alias_and_unsigned_request(self):
+        async def call_tool(conversation, session, payload, *, turn_id):
+            tool = self.package_tool(payload, turn_id)
+            result = await tool.handler({"alias": "missing"})
+            self.assertTrue(result["isError"])
+            return "session", result["content"][0]["text"], None
+
+        agent = SimpleNamespace(run=AsyncMock(side_effect=call_tool))
         runner = ConversationTurns(self.store, agent)
-        configs = {"api": SimpleNamespace(alias="api", jenkins_job_name="API")}
         with (
-            patch(
-                "app.lark.conversation.get_config",
-                return_value={"codebase_configs": configs},
-            ),
-            patch.object(ConversationTurns, "_send_card", side_effect=lambda event: "card"),
-            patch.object(ConversationTurns, "_deliver") as deliver,
+            patch("app.agents.devops.v2.claude_tools.get_codebase_configs", return_value={}),
+            patch("app.agents.devops.v2.claude_tools.JENKINS_CLIENT_POOL") as pool,
         ):
-            event = SessionEvent("bot", "chat_id", "group", "pkg", "alice", "text", "/build missing")
-            self.store.enqueue(event)
-            row = self.store.claim()
-            await runner.process(row)
-
-        agent.run.assert_not_called()
-        result = deliver.call_args.args[2]
-        self.assertTrue(result["failed"])
-        self.assertIn("missing", result["text"])
+            for index, (text, reply) in enumerate((
+                ("/build missing", "无法唯一识别项目 missing"),
+                ("帮我打包 missing", "请在当前飞书消息中发送 /build"),
+            )):
+                event = SessionEvent("bot", "chat_id", "group", str(index), "alice", "text", text)
+                self.store.enqueue(event)
+                row = self.store.claim()
+                _, result = await runner._run_turn(event, row)
+                self.store.mark_done(row["id"])
+                self.assertIn(reply, result["text"])
+                self.assertIsNone(self.store.action_result(row["id"]))
+            pool.get_jenkins_client.assert_not_called()
 
     async def test_package_rejection_has_failed_status(self):
-        async def call_tool(conversation, session, payload, *, package):
-            first = await package.trigger({})
-            self.assertEqual(await package.trigger({}), first)
+        async def call_tool(conversation, session, payload, *, turn_id):
+            tool = self.package_tool(payload, turn_id)
+            first = await tool.handler({"alias": "stage"})
+            self.assertEqual(await tool.handler({"alias": "stage"}), first)
             return "session", "answer", None
 
         runner = ConversationTurns(self.store, SimpleNamespace(run=AsyncMock(side_effect=call_tool)))
         with (
-            patch.object(runner, "_package_request", return_value=("stage", "stage")),
+            patch(
+                "app.agents.devops.v2.claude_tools.get_codebase_configs",
+                return_value={"stage": SimpleNamespace(jenkins_job_name="Stage")},
+            ),
             patch("app.agents.devops.v2.claude_tools.JENKINS_CLIENT_POOL") as pool,
         ):
             client = pool.get_jenkins_client.return_value
