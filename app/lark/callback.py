@@ -4,7 +4,7 @@ import os
 from collections import OrderedDict
 
 from app.agents import ddl_notice_agent
-from app.agents.devops.v2.session_queue import SessionEvent
+from app.agents.devops.v2.store import SessionEvent
 from app.config import resolve_codebase
 from app.lark.conversation import bot_id, get_session_queue
 from app.lark.users import resolve_commit_open_id, resolve_open_id

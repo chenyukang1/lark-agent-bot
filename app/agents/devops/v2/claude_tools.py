@@ -8,8 +8,8 @@ from functools import partial
 
 from claude_agent_sdk import tool
 
-from app.agents.devops.v2.session_queue import SessionStore
 from app.agents.devops.v2.specialists.codebase import build_analysis_prompt
+from app.agents.devops.v2.store import SessionStore
 from app.config import get_codebase_configs, get_config
 from app.tools import JENKINS_CLIENT_POOL
 from app.tools.git import GitRepository
@@ -30,7 +30,12 @@ def _package_response(result: str) -> dict:
 
 
 async def _trigger_jenkins_build(
-    args: dict, *, source: str, text: str, store: SessionStore | None, turn_id: int | None,
+    args: dict,
+    *,
+    source: str,
+    text: str,
+    store: SessionStore | None,
+    turn_id: int | None,
 ) -> dict:
     match = _PACKAGE_COMMAND.fullmatch(text) if source == "text" else None
     if not match or store is None or turn_id is None:
@@ -38,9 +43,9 @@ async def _trigger_jenkins_build(
 
     name = match[1]
     configs = get_codebase_configs()
-    matches = [name] if name in configs else [
-        alias for alias, config in configs.items() if name == config.jenkins_job_name
-    ]
+    matches = (
+        [name] if name in configs else [alias for alias, config in configs.items() if name == config.jenkins_job_name]
+    )
     if len(matches) != 1:
         return _package_response(f"无法唯一识别项目 {name}，请使用项目别名。")
     alias = matches[0]
@@ -57,7 +62,12 @@ async def _trigger_jenkins_build(
 
 
 def create_evidence_tools(
-    bound: dict, *, source: str, text: str, store: SessionStore | None = None, turn_id: int | None = None,
+    bound: dict,
+    *,
+    source: str,
+    text: str,
+    store: SessionStore | None = None,
+    turn_id: int | None = None,
 ):
     repository = tool(
         "repository",

@@ -24,7 +24,7 @@ from claude_agent_sdk import (
 from claude_agent_sdk._internal.sessions import _sanitize_path
 
 from app.agents.devops.v2.claude_tools import create_evidence_tools
-from app.agents.devops.v2.session_queue import SessionStore
+from app.agents.devops.v2.store import SessionStore
 
 SYSTEM_PROMPT = """
 你是飞书里的 DevOps 助手。每轮输入为 JSON，区分发言人和 Jenkins 系统事件。
@@ -98,8 +98,11 @@ class ClaudeSession:
 
         bound = {"build": payload.get("build"), "report": None, "pinned": bool(payload.get("build"))}
         evidence_tools = create_evidence_tools(
-            bound, source=payload.get("source", ""),
-            text=payload.get("text", ""), store=self.store, turn_id=turn_id,
+            bound,
+            source=payload.get("source", ""),
+            text=payload.get("text", ""),
+            store=self.store,
+            turn_id=turn_id,
         )
         allowed_names = {f"mcp__{_EVIDENCE_SERVER}__{tool.name}" for tool in evidence_tools}
 

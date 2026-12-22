@@ -1,4 +1,3 @@
-import asyncio
 import json
 import tempfile
 import unittest
@@ -12,7 +11,7 @@ from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 
 from app.agents.devops.v2.claude_session import ClaudeSession, SessionUnavailable
 from app.agents.devops.v2.claude_tools import create_evidence_tools
-from app.agents.devops.v2.session_queue import SessionEvent, SessionStore
+from app.agents.devops.v2.store import SessionEvent, SessionStore
 from app.lark import callback, handlers
 from app.lark.conversation import ConversationTurns
 from app.model import JenkinsBuildEvent
@@ -47,20 +46,27 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         runner = ConversationTurns(self.store, agent)
         build = {"alias": "api", "job": "API", "number": 842, "commits": []}
         report = {
-            "jenkins_job_name": "API", "build_number": 842, "build_url": "https://jenkins.invalid/842",
-            "duration_ms": 0, "commit_range": "", "build_errors": "error", "server_errors": "",
+            "jenkins_job_name": "API",
+            "build_number": 842,
+            "build_url": "https://jenkins.invalid/842",
+            "duration_ms": 0,
+            "commit_range": "",
+            "build_errors": "error",
+            "server_errors": "",
         }
         runner._load_build = AsyncMock(return_value=(report, build))
         with (
             patch.object(ConversationTurns, "_send_card", side_effect=lambda event: f"card-{event.event_id}"),
             patch.object(ConversationTurns, "_deliver") as deliver,
         ):
-            webhook = SessionEvent("bot", "chat_id", "group", "build", "Jenkins", "jenkins", "API", alias="api", build_number=842)
+            webhook = SessionEvent(
+                "bot", "chat_id", "group", "build", "Jenkins", "jenkins", "API", alias="api", build_number=842
+            )
             self.store.enqueue(webhook)
             self.store.enqueue(webhook)
-            row = self.store.claim()
-            await runner.process(row)
-            self.store.mark_done(row["id"])
+            turn = self.store.claim()
+            await runner.process(turn)
+            self.store.mark_done(turn.id)
             original_id = self.store.session(webhook.conversation)
             self.assertIsNone(self.store.claim())
 
@@ -74,9 +80,9 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
                 self.message("other", destination="other-group", reply=("card-build",)),
             ):
                 self.store.enqueue(event)
-                row = self.store.claim()
-                await runner.process(row)
-                self.store.mark_done(row["id"])
+                turn = self.store.claim()
+                await runner.process(turn)
+                self.store.mark_done(turn.id)
 
         self.assertEqual([entry[1] for entry in observed[:3]], [None, original_id, original_id])
         self.assertEqual([entry[2]["actor"] for entry in observed[:3]], ["Jenkins", "alice", "bob"])
@@ -93,10 +99,10 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         self.store.enqueue(self.message("other", destination="other"))
         first = self.store.claim()
         other = self.store.claim()
-        self.assertEqual((first["event_id"], other["event_id"]), ("first", "other"))
+        self.assertEqual((first.event.event_id, other.event.event_id), ("first", "other"))
         self.assertIsNone(self.store.claim())
-        self.store.mark_done(first["id"])
-        self.assertEqual(self.store.claim()["event_id"], "second")
+        self.store.mark_done(first.id)
+        self.assertEqual(self.store.claim().event.event_id, "second")
 
     async def test_sdk_resumes_same_id_with_fixed_directory_and_reports_missing_file(self):
         session = str(uuid4())
@@ -115,9 +121,7 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
             return client
 
         with patch("app.agents.devops.v2.claude_session.ClaudeSDKClient", side_effect=make_client):
-            self.assertEqual(
-                await agent.run("group", None, {"text": "first"}), (session, "answer", None)
-            )
+            self.assertEqual(await agent.run("group", None, {"text": "first"}), (session, "answer", None))
             with self.assertRaises(SessionUnavailable):
                 await agent.run("group", session, {"text": "second"})
             transcript = self.root / "claude" / "projects" / "folder" / f"{session}.jsonl"
@@ -125,7 +129,7 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
             transcript.write_text("legacy transcript", encoding="utf-8")
             await agent.run("group", session, {"text": "second"})
 
-        relocated, = [path for path in transcript.parent.parent.glob(f"*/{transcript.name}") if path != transcript]
+        (relocated,) = [path for path in transcript.parent.parent.glob(f"*/{transcript.name}") if path != transcript]
         self.assertEqual(relocated.read_text(encoding="utf-8"), "legacy transcript")
         self.assertTrue(transcript.is_file())
         self.assertEqual(seen[0].cwd, seen[1].cwd)
@@ -134,7 +138,11 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
 
     def package_tool(self, payload, turn_id):
         tools = create_evidence_tools(
-            {}, source=payload["source"], text=payload["text"], store=self.store, turn_id=turn_id,
+            {},
+            source=payload["source"],
+            text=payload["text"],
+            store=self.store,
+            turn_id=turn_id,
         )
         return next(tool for tool in tools if tool.name == "trigger_jenkins_build")
 
@@ -151,17 +159,19 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
             patch("app.agents.devops.v2.claude_tools.get_codebase_configs", return_value={}),
             patch("app.agents.devops.v2.claude_tools.JENKINS_CLIENT_POOL") as pool,
         ):
-            for index, (text, reply) in enumerate((
-                ("/build missing", "无法唯一识别项目 missing"),
-                ("帮我打包 missing", "请在当前飞书消息中发送 /build"),
-            )):
+            for index, (text, reply) in enumerate(
+                (
+                    ("/build missing", "无法唯一识别项目 missing"),
+                    ("帮我打包 missing", "请在当前飞书消息中发送 /build"),
+                )
+            ):
                 event = SessionEvent("bot", "chat_id", "group", str(index), "alice", "text", text)
                 self.store.enqueue(event)
-                row = self.store.claim()
-                _, result = await runner._run_turn(event, row)
-                self.store.mark_done(row["id"])
+                turn = self.store.claim()
+                _, result = await runner._run_turn(turn)
+                self.store.mark_done(turn.id)
                 self.assertIn(reply, result["text"])
-                self.assertIsNone(self.store.action_result(row["id"]))
+                self.assertIsNone(self.store.action_result(turn.id))
             pool.get_jenkins_client.assert_not_called()
 
     async def test_package_rejection_has_failed_status(self):
@@ -180,17 +190,19 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
             patch("app.agents.devops.v2.claude_tools.JENKINS_CLIENT_POOL") as pool,
         ):
             client = pool.get_jenkins_client.return_value
-            for index, (content, failed) in enumerate((
-                ("触发 Jenkins 打包失败: 构建 #42 正在执行", True),
-                ("已触发 Jenkins 打包任务【stage】", False),
-            )):
+            for index, (content, failed) in enumerate(
+                (
+                    ("触发 Jenkins 打包失败: 构建 #42 正在执行", True),
+                    ("已触发 Jenkins 打包任务【stage】", False),
+                )
+            ):
                 with self.subTest(content=content):
                     client.trigger_jenkins_build.return_value = content
                     event = SessionEvent("bot", "chat_id", "group", str(index), "alice", "text", "/build stage")
                     self.store.enqueue(event)
-                    row = self.store.claim()
-                    _, result = await runner._run_turn(event, row)
-                    self.store.mark_done(row["id"])
+                    turn = self.store.claim()
+                    _, result = await runner._run_turn(turn)
+                    self.store.mark_done(turn.id)
                     self.assertEqual(result["intent"], "package")
                     self.assertEqual(result["failed"], failed)
                     self.assertEqual(result["text"], content)
@@ -200,16 +212,23 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         bound = {
             "build": {"alias": "api", "job": "API", "number": 842, "commits": []},
             "report": {
-                "jenkins_job_name": "API", "build_number": 842,
-                "build_url": "https://jenkins.invalid/842", "duration_ms": 0,
-                "commit_range": "", "commits": [],
+                "jenkins_job_name": "API",
+                "build_number": 842,
+                "build_url": "https://jenkins.invalid/842",
+                "duration_ms": 0,
+                "commit_range": "",
+                "commits": [],
             },
         }
-        agent = SimpleNamespace(run=AsyncMock(return_value=(
-            str(uuid4()),
-            "## 🚨 Jenkins构建信息\n- **Job / 构建号**：API #842\n\n修复建议",
-            bound,
-        )))
+        agent = SimpleNamespace(
+            run=AsyncMock(
+                return_value=(
+                    str(uuid4()),
+                    "## 🚨 Jenkins构建信息\n- **Job / 构建号**：API #842\n\n修复建议",
+                    bound,
+                )
+            )
+        )
         runner = ConversationTurns(self.store, agent)
         with (
             patch.object(ConversationTurns, "_send_card", side_effect=lambda event: "card"),
@@ -217,8 +236,8 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         ):
             event = SessionEvent("bot", "chat_id", "group", "chat", "alice", "text", "API 为什么构建失败了")
             self.store.enqueue(event)
-            row = self.store.claim()
-            await runner.process(row)
+            turn = self.store.claim()
+            await runner.process(turn)
 
         result = deliver.call_args.args[2]
         self.assertTrue(result["report"])
@@ -234,13 +253,20 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         queue = MagicMock()
         config = SimpleNamespace(alias="api", jenkins_job_name="API")
         for kind, dest in (("p2p", "ou_alice"), ("group", "oc_team")):
-            data = P2ImMessageReceiveV1({
-                "event": {
-                    "sender": {"sender_type": "user", "sender_id": {"open_id": "ou_alice"}},
-                    "message": {"message_id": "om_message", "chat_type": kind, "chat_id": dest,
-                                "message_type": "text", "content": json.dumps({"text": "你好"})},
-                },
-            })
+            data = P2ImMessageReceiveV1(
+                {
+                    "event": {
+                        "sender": {"sender_type": "user", "sender_id": {"open_id": "ou_alice"}},
+                        "message": {
+                            "message_id": "om_message",
+                            "chat_type": kind,
+                            "chat_id": dest,
+                            "message_type": "text",
+                            "content": json.dumps({"text": "你好"}),
+                        },
+                    },
+                }
+            )
             with (
                 patch.dict("os.environ", {"APP_ID": "bot", "NOTIFY_CHAT_ID": dest}),
                 patch.object(handlers, "get_session_queue", return_value=queue),

@@ -17,8 +17,8 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
     P2CardActionTriggerResponse,
 )
 
-from app.agents.devops.v2.session_queue import SessionEvent
 from app.agents.devops.v2.specialists.codebase import GitHubBuildReport
+from app.agents.devops.v2.store import SessionEvent
 from app.lark.conversation import bot_id, get_session_queue
 from app.lark.model import (
     SendAlarmCardPayload,
