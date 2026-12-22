@@ -22,7 +22,12 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.store = SessionStore(self.root / "sessions.db")
+        self.store = self.open_store()
+
+    def open_store(self) -> SessionStore:
+        store = SessionStore(self.root / "sessions.db")
+        self.addCleanup(store.close)
+        return store
 
     @staticmethod
     def message(message_id, actor="alice", destination="group", receive_type="chat_id", reply=()):
@@ -70,7 +75,8 @@ class V2SessionTest(unittest.IsolatedAsyncioTestCase):
             original_id = self.store.session(webhook.conversation)
             self.assertIsNone(self.store.claim())
 
-            self.store = SessionStore(self.root / "sessions.db")
+            self.store.close()
+            self.store = self.open_store()
             runner = ConversationTurns(self.store, agent)
             for event in (
                 self.message("a", reply=("card-build",)),

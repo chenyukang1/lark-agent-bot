@@ -19,7 +19,8 @@ from app.agents.devops.v2.specialists.codebase import (
     format_build_report,
 )
 from app.agents.devops.v2.specialists.image import ImageAnalyzeAgent
-from app.agents.devops.v2.store import QueuedTurn, SessionEvent, SessionQueue, SessionStore
+from app.agents.devops.v2.queue import SessionQueue
+from app.agents.devops.v2.store import QueuedTurn, SessionEvent, SessionStore
 from app.config import get_config
 from app.lark import get_lark_client
 from app.lark.model import SendAlarmCardPayload, UpdateAlarmCardPayload

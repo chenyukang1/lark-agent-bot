@@ -75,11 +75,14 @@ class SessionStore:
     def __init__(self, path: Path) -> None:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
-        engine = create_engine(URL.create("sqlite+pysqlite", database=str(path.resolve())))
-        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        self._engine = create_engine(URL.create("sqlite+pysqlite", database=str(path.resolve())))
+        with self._engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
             connection.exec_driver_sql("PRAGMA journal_mode = WAL")
-        _Base.metadata.create_all(engine)
-        self._sessions = sessionmaker(engine, expire_on_commit=False)
+        _Base.metadata.create_all(self._engine)
+        self._sessions = sessionmaker(self._engine, expire_on_commit=False)
+
+    def close(self) -> None:
+        self._engine.dispose()
 
     def enqueue(self, event: SessionEvent) -> None:
         statement = (
