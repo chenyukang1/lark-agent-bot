@@ -1,9 +1,8 @@
 import asyncio
 import json
+import logging
 import re
 from dataclasses import dataclass
-
-import lark_oapi as lark
 
 from app.agents.subagents import SubAgentFactory
 from app.lark.users import resolve_commit_open_id
@@ -49,6 +48,8 @@ SYSTEM_PROMPT = """
 结论必须引用报错片段及对应代码证据。若 changeSet 为空或证据不足，明确说明无法定位，不要猜测致命提交或责任人，也不要输出 METADATA 标签。
 """
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class GitHubBuildReport:
@@ -67,7 +68,7 @@ class CodebaseAgent:
         """
         payload = json.loads(payload)
 
-        lark.logger.debug(f"codebase_analysis payload: {payload}")
+        logger.debug(f"codebase_analysis payload: {payload}")
 
         repo = GitRepository(payload["project_path"], timeout=60)
         await asyncio.to_thread(repo.fetch)
