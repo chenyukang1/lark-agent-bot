@@ -17,7 +17,7 @@
 
 ## Local config and Docker
 
-- Keep real `.env`, `config.yaml`, and runtime logs out of commits and secrets out of logs. Set the Jenkins token in the environment variable named by `jenkins_token_env` in `config.yaml`. For `github_repository` projects, map GitHub `author.id` to a Feishu ID under `lark.user` in `config.yaml`; `GITHUB_TOKEN` authenticates the commit lookup, not `git fetch`.
+- Keep real `.env`, `config.yaml`, and runtime logs out of commits and secrets out of logs. Reference Jenkins tokens with `jenkins_token: "${JENKINS_TEST_TOKEN}"` in `config.yaml` and set their values in the environment. For `github_repository` projects, map GitHub `author.id` to a Feishu ID under `lark.user` in `config.yaml`; `GITHUB_TOKEN` authenticates the commit lookup, not `git fetch`.
 - `docker compose up --build` mounts local config and `logs/`, but no codebase clones. Mount full clones (including `.git`), set `project_path` to the container path, and make the repository writable by the container's `app` user for `git fetch`. Keep `BUILD_TRACKER_DB` (default `logs/builds.sqlite3`) on a persistent mount.
 
 Use the repository's concise `feat:`/`fix:` commit titles. For PRs that change visible Feishu cards, include screenshots.

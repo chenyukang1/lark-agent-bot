@@ -1,6 +1,5 @@
 import json
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 
 import lark_oapi as lark
@@ -41,11 +40,11 @@ logger = logging.getLogger(__name__)
 class LarkClient:
     def __init__(self, log_level: LogLevel = LogLevel.INFO):
         settings = get_config()["lark"]
-        for name in ("app_id", "welcome_card_id", "alert_card_id", "rebuild_card_id", "ddl_notice_card_id"):
+        for name in ("app_id", "app_secret", "welcome_card_id", "alert_card_id", "rebuild_card_id", "ddl_notice_card_id"):
             if settings[name] is None:
                 raise ValueError(f"缺少飞书配置 lark.{name}")
         self.app_id = settings["app_id"]
-        self.app_secret = os.environ["APP_SECRET"]
+        self.app_secret = settings["app_secret"]
         self.welcome_card_id = settings["welcome_card_id"]
         self.alert_card_id = settings["alert_card_id"]
         self.rebuild_card_id = settings["rebuild_card_id"]

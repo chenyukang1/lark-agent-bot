@@ -1,5 +1,6 @@
 lark:
   app_id: your_app_id
+  app_secret: "${APP_SECRET}"
   welcome_card_id: your_welcome_card_id
   alert_card_id: your_alert_card_id
   rebuild_card_id: your_rebuild_card_id
@@ -11,16 +12,11 @@ lark:
     "user@example.com": "ou_example_email_user"
     "12345678": "ou_example_github_author"
 
-agent:
-  sub_agent: claude
-  dashscope_api_host: https://dashscope.example.com/v1
-  dashscope_vision_model: qwen-vl-max
-
 jenkins:
   test:
     jenkins_url: https://test-jenkins.example.com
     jenkins_user: lark-bot
-    jenkins_token_env: JENKINS_TEST_TOKEN
+    jenkins_token: "${JENKINS_TEST_TOKEN}"
 
 codebases:
   - alias: alias_1
@@ -36,3 +32,9 @@ codebases:
     semantics_hit_rule: semantics_hit_rule_2
     project_path: /path/to/project_2
     git_branch: main
+
+agent:
+  sub_agent: claude
+  dashscope_api_host: "${DASHSCOPE_API_HOST}"
+  dashscope_api_key: "${DASHSCOPE_API_KEY}"
+  dashscope_vision_model: qwen-vl-max
