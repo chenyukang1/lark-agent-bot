@@ -1,5 +1,7 @@
 # Repository guidelines
 
+- Do not modify README files anywhere in the repository.
+
 ## Run and verify
 
 - From the repository root, use Python 3.14+ and `uv`. `./bootstrap.sh` creates missing `.env`, `codebase_configs.json`, and `user_mapping.json` from their examples and exits on that first run so you can configure them. With local config in place, run `uv run main.py`.
