@@ -3,7 +3,6 @@ from functools import lru_cache
 from pathlib import Path
 
 import yaml
-from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
 _DEFAULT_PATH = Path(__file__).resolve().parent.parent / "config.yaml"
@@ -22,9 +21,7 @@ class CodebaseProject(BaseModel):
     jenkins_job_name: str = Field(description="Jenkins Job 名称")
     project_path: str = Field(description="本地 Git 项目路径")
     git_branch: str = Field(description="Git 分支名称")
-    semantics_hit_rule: str = Field(
-        description="语义命中规则，用于判断用户输入是否命中该配置"
-    )
+    semantics_hit_rule: str = Field(description="语义命中规则，用于判断用户输入是否命中该配置")
     github_repository: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$",
@@ -101,10 +98,6 @@ def _read_config_file() -> tuple[Path, _ConfigFile]:
     return path, config
 
 
-def load_codebase_configs() -> dict[str, CodebaseConfig]:
-    return _resolve_codebases(*_read_config_file())
-
-
 def _resolve_codebases(path: Path, config: _ConfigFile) -> dict[str, CodebaseConfig]:
     result = {}
     for project in config.codebases:
@@ -115,9 +108,7 @@ def _resolve_codebases(path: Path, config: _ConfigFile) -> dict[str, CodebaseCon
             raise ValueError(f"项目 {project.alias!r} 引用了不存在的 Jenkins 环境 {project.jenkins_env!r}")
         token = os.getenv(connection.jenkins_token_env)
         if not token or not token.strip():
-            raise ValueError(
-                f"Jenkins 环境 {project.jenkins_env!r} 缺少 Token 环境变量 {connection.jenkins_token_env}"
-            )
+            raise ValueError(f"Jenkins 环境 {project.jenkins_env!r} 缺少 Token 环境变量 {connection.jenkins_token_env}")
         result[project.alias] = CodebaseConfig(
             **project.model_dump(),
             jenkins_url=connection.jenkins_url,
@@ -131,15 +122,10 @@ def _resolve_codebases(path: Path, config: _ConfigFile) -> dict[str, CodebaseCon
 @lru_cache(maxsize=1)
 def get_config() -> dict:
     """Load settings once, on application startup or first explicit use."""
-    load_dotenv()
     path, config = _read_config_file()
     # Keep old deployments working until they have moved these settings to YAML.
     lark_yaml = config.lark.model_dump(exclude_unset=True)
-    lark = {
-        name: lark_yaml.get(name, os.getenv(name.upper()))
-        for name in _LarkConfig.model_fields
-        if name != "user"
-    }
+    lark = {name: lark_yaml.get(name, os.getenv(name.upper())) for name in _LarkConfig.model_fields if name != "user"}
     lark["user"] = {
         str(key).strip().lower(): user_id.strip()
         for key, user_id in config.lark.user.items()

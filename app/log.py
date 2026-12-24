@@ -4,7 +4,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 
-def setup_logging() -> None:
+def init_logging() -> None:
     log_dir = Path(os.getenv("LOG_DIR", "logs"))
     log_dir.mkdir(parents=True, exist_ok=True)
 
@@ -30,15 +30,12 @@ def setup_logging() -> None:
     logging.getLogger("Lark").propagate = False
 
     # Avoid duplicated handlers when module is imported repeatedly.
-    has_file_handler = any(
-        isinstance(handler, RotatingFileHandler) for handler in root_logger.handlers
-    )
+    has_file_handler = any(isinstance(handler, RotatingFileHandler) for handler in root_logger.handlers)
     if not has_file_handler:
         root_logger.addHandler(file_handler)
 
     has_console_handler = any(
-        isinstance(handler, logging.StreamHandler)
-        and not isinstance(handler, RotatingFileHandler)
+        isinstance(handler, logging.StreamHandler) and not isinstance(handler, RotatingFileHandler)
         for handler in root_logger.handlers
     )
     if not has_console_handler:

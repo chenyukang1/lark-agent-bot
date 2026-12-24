@@ -9,7 +9,7 @@ class BootstrapTest(unittest.TestCase):
     def test_main_initializes_handlers_and_connects_lark_client(self):
         calls = MagicMock()
         names = (
-            "load_dotenv", "setup_logging", "get_config",
+            "load_dotenv", "init_logging", "get_config",
             "start_webhook_server", "get_lark_client",
             "P2ImMessageReceiveV1Handler",
             "P2ImChatAccessEventBotP2PChatEnteredV1Handler",
@@ -33,8 +33,9 @@ class BootstrapTest(unittest.TestCase):
 
         self.assertEqual(
             [call[0] for call in calls.mock_calls[:4]],
-            ["load_dotenv", "setup_logging", "get_config", "start_webhook_server"],
+            ["load_dotenv", "init_logging", "get_config", "start_webhook_server"],
         )
+        mocks["load_dotenv"].assert_called_once_with()
         connection = mocks["get_lark_client"].return_value
         connection.register_event_handler.assert_called_once_with(builder.build.return_value)
         connection.start.assert_called_once_with()

@@ -1,3 +1,4 @@
+import logging
 import threading
 
 import lark_oapi
@@ -10,27 +11,15 @@ from app.lark.handlers import (
     P2ImChatAccessEventBotP2PChatEnteredV1Handler,
     P2ImMessageReceiveV1Handler,
 )
-from app.log import setup_logging
+from app.log import init_logging
+from app.webhook.app import run_webhook_server
 
-
-def start_webhook_server() -> None:
-    from app.webhook.app import run_webhook_server
-
-    def _run_webhook_server():
-        try:
-            run_webhook_server()
-        except Exception:
-            lark_oapi.logger.exception("Jenkins webhook 服务启动失败")
-            raise
-
-    thread = threading.Thread(target=_run_webhook_server, daemon=True, name="jenkins-webhook-server")
-    thread.start()
-    lark_oapi.logger.info("Jenkins webhook 服务在后台启动中...")
+logger = logging.getLogger(__name__)
 
 
 def main():
     load_dotenv()
-    setup_logging()
+    init_logging()
     get_config()
     start_webhook_server()
 
@@ -39,7 +28,6 @@ def main():
     p2_im_chat_bot_entered_handler = P2ImChatAccessEventBotP2PChatEnteredV1Handler()
     p2_card_action_trigger_handler = P2CardActionTriggerHandler()
 
-    # 注册事件回调
     # Register event handler.
     event_handler = (
         lark_oapi.EventDispatcherHandler.builder("", "")
@@ -54,3 +42,16 @@ def main():
     lark_client = get_lark_client()
     lark_client.register_event_handler(event_handler)
     lark_client.start()
+
+
+def start_webhook_server() -> None:
+    def _run_webhook_server():
+        try:
+            run_webhook_server()
+        except Exception:
+            logger.exception("Jenkins webhook 服务启动失败")
+            raise
+
+    thread = threading.Thread(target=_run_webhook_server, daemon=True, name="jenkins-webhook-server")
+    thread.start()
+    logger.info("Jenkins webhook 服务在后台启动中...")

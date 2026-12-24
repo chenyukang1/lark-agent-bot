@@ -15,12 +15,9 @@ from app.model import JenkinsBuildEvent, WebhookPayload
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    load_dotenv()
     config = get_config()
     if not config["lark"]["notify_chat_id"]:
-        lark_oapi.logger.warning(
-            "lark.notify_chat_id 未配置，Jenkins webhook 将无法发送飞书通知"
-        )
+        lark_oapi.logger.warning("lark.notify_chat_id 未配置，Jenkins webhook 将无法发送飞书通知")
     yield
 
 
@@ -30,9 +27,7 @@ logger = logging.getLogger(__name__)
 
 def verify_webhook_token(request: Request) -> None:
     expected = os.getenv("WEBHOOK_TOKEN")
-    if expected and not secrets.compare_digest(
-        request.headers.get("X-Webhook-Token", ""), expected
-    ):
+    if expected and not secrets.compare_digest(request.headers.get("X-Webhook-Token", ""), expected):
         raise HTTPException(status_code=401, detail="Invalid webhook token")
 
 
@@ -108,6 +103,7 @@ async def jenkins_build_start_webhook(
 def run_webhook_server() -> None:
     import uvicorn
 
+    load_dotenv()
     uvicorn.run(
         "app.webhook.app:app",
         host=os.getenv("WEBHOOK_HOST", "0.0.0.0"),

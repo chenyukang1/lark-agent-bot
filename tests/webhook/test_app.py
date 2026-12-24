@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,7 +15,6 @@ class WebhookTest(unittest.TestCase):
             "build_url": "https://example.com/42",
             "phase": "CHECKOUT_COMPLETED",
         }
-        self.enterContext(patch.object(webhook, "load_dotenv"))
         self.enterContext(patch.object(
             webhook, "get_config", return_value={"lark": {"notify_chat_id": "oc_test"}}
         ))
@@ -77,10 +77,19 @@ class WebhookTest(unittest.TestCase):
             self.assertEqual(client.post("/webhook/jenkins/build_start", json=dict(self.payload, build_number=0)).status_code, 422)
             notify.assert_not_called()
 
-    def test_uvicorn_uses_migrated_import_path(self):
-        with patch("uvicorn.run") as run:
+    def test_webhook_launcher_loads_dotenv_before_reading_uvicorn_settings(self):
+        with (
+            patch.dict(os.environ),
+            patch.object(
+                webhook, "load_dotenv", side_effect=lambda: os.environ.update(WEBHOOK_PORT="8123")
+            ) as load,
+            patch("uvicorn.run") as run,
+        ):
+            os.environ.pop("WEBHOOK_PORT", None)
             webhook.run_webhook_server()
+        load.assert_called_once_with()
         self.assertEqual(run.call_args.args[0], "app.webhook.app:app")
+        self.assertEqual(run.call_args.kwargs["port"], 8123)
 
     def test_configured_webhook_token_rejects_missing_or_wrong_header(self):
         with (
