@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.agents.devops.v2.specialists.image import ImageAnalyzeAgent
 from app.agents.devops.v3.agent import DevopsAgentV3
-from app.config import get_config
+from app.config import get_config, init_config
 from app.lark.client import LarkClient
 from app.tools.jenkins import JenkinsClientPool
 from app.webhook.app import app as webhook_app
@@ -34,6 +34,7 @@ class ConfigFileTest(unittest.TestCase):
             "DASHSCOPE_API_HOST": "https://dashscope.example.com/v1",
             "DASHSCOPE_API_KEY": "fixture-dashscope-key",
             "JENKINS_TEST_TOKEN": "fixture-token",
+            "JENKINS_STAGE_TOKEN": "fixture-stage-token",
         }, clear=True))
         get_config.cache_clear()
         self.addCleanup(get_config.cache_clear)
@@ -41,6 +42,7 @@ class ConfigFileTest(unittest.TestCase):
     def test_job_uses_its_configured_account_and_codebase(self):
         token = "fixture-token: #"
         os.environ["JENKINS_TEST_TOKEN"] = token
+        init_config()
         config = get_config()
         pool = JenkinsClientPool()
         with patch("app.tools.jenkins.jenkins.Jenkins") as sdk:
@@ -51,6 +53,18 @@ class ConfigFileTest(unittest.TestCase):
         sdk.assert_called_once_with(url=account.url, username=account.user, password=token)
         sdk.return_value.get_build_info.assert_called_once_with("lark-bot-job", 42)
         self.assertNotIn(token, repr(account))
+
+    def test_init_config_reports_missing_job_references(self):
+        data = yaml.safe_load(self.example)
+        data["jenkins_job"]["lark-bot-job"]["env"] = "unknown-account"
+        data["jenkins_job"]["other-job"] = {"env": "test", "codebase": "unknown-project"}
+        self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+        with self.assertRaises(ValueError) as error:
+            init_config()
+        self.assertIn("jenkins_job.lark-bot-job.env", str(error.exception))
+        self.assertIn("jenkins_job.other-job.codebase", str(error.exception))
+        self.assertNotIn(os.environ["JENKINS_TEST_TOKEN"], str(error.exception))
 
     def test_reports_missing_jenkins_token(self):
         del os.environ["JENKINS_TEST_TOKEN"]

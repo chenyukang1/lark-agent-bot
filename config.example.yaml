@@ -17,6 +17,10 @@ jenkins:
     url: https://test-jenkins.example.com
     user: lark-bot
     token: "${JENKINS_TEST_TOKEN}"
+  stage:
+    url: https://stage-jenkins.example.com
+    user: lark-bot
+    token: "${JENKINS_STAGE_TOKEN}"
 
 jenkins_job:
   lark-bot-job:

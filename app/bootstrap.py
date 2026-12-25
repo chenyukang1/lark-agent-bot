@@ -4,7 +4,7 @@ import threading
 import lark_oapi
 from dotenv import load_dotenv
 
-from app.config import get_config
+from app.config import init_config
 from app.lark import get_lark_client
 from app.lark.handlers import (
     P2CardActionTriggerHandler,
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 def main():
     load_dotenv()
     init_logging()
-    get_config()
+    init_config()
     start_webhook_server()
 
     # Create API client for sending messages

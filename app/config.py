@@ -89,6 +89,19 @@ def get_config() -> Config:
     return config
 
 
+def init_config() -> None:
+    """Load configuration and validate Jenkins Job references at startup."""
+    config = get_config()
+    errors = []
+    for name, job in config.jenkins_job.items():
+        if job.env not in config.jenkins:
+            errors.append(f"jenkins_job.{name}.env 引用了不存在的 Jenkins 账号")
+        if job.codebase not in config.codebase:
+            errors.append(f"jenkins_job.{name}.codebase 引用了不存在的代码库")
+    if errors:
+        raise ValueError("；".join(errors))
+
+
 @lru_cache
 def get_jenkins_config(env: str) -> JenkinsCredentials:
     return get_config().jenkins[env]
