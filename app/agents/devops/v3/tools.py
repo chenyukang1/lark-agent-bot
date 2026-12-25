@@ -121,12 +121,12 @@ def create_tools(configs: Mapping[str, CodebaseConfig]) -> list[BaseTool]:
     @tool
     def get_failed_build(alias: str, build_number: int) -> dict:
         """查询明确构建号的失败日志和 changeSet，不触发构建、不查询漂移的最新构建。"""
-        from app.tools.jenkins import JenkinsClient
+        from app.tools import JENKINS_CLIENT_POOL
 
         if alias not in configs or build_number < 1:
             raise ValueError("provide a configured alias and positive build number")
         payload = json.loads(
-            JenkinsClient(codebase_config=configs[alias]).get_failed_build_info(build_number)
+            JENKINS_CLIENT_POOL.get_jenkins_client(alias).get_failed_build_info(build_number)
         )
         payload.pop("project_path", None)
         for key in ("build_errors", "server_errors"):

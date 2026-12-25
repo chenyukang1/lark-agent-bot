@@ -1,9 +1,9 @@
 import unittest
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
+from app.config import CodebaseConfig, Config, JenkinsCredentials, JenkinsJobConfig, LarkConfig
 from app.webhook import app as webhook
 
 
@@ -15,21 +15,18 @@ class BuildStartWebhookTest(unittest.TestCase):
             "build_url": "https://example.com/42",
             "phase": "CHECKOUT_COMPLETED",
         }
-        self.configs = {
-            "stage": SimpleNamespace(alias="stage", jenkins_job_name="staging-job")
-        }
-        for target in ("app.config.get_config", "app.webhook.app.get_config"):
-            patcher = patch(target, return_value={
-                "codebase_configs": self.configs,
-                "lark": {"notify_chat_id": "oc_test"},
-            })
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.config = Config(
+            jenkins={"test": JenkinsCredentials(url="https://example.com", user="bot", token="token")},
+            jenkins_job={"staging-job": JenkinsJobConfig(env="test", codebase="stage")},
+            codebase={"stage": CodebaseConfig(alias="stage", project_path="/tmp/stage",
+                                             git_branch="main", semantics_hit_rule="stage")},
+            lark=LarkConfig(notify_chat_id="oc_test"),
+        )
+        self.enterContext(patch.object(webhook, "get_config", return_value=self.config))
         patcher = patch.object(webhook, "jenkins_start_callback", new_callable=AsyncMock)
         self.callback = patcher.start()
         self.addCleanup(patcher.stop)
-        self.client = TestClient(webhook.app)
-        self.addCleanup(self.client.close)
+        self.client = self.enterContext(TestClient(webhook.app))
 
     def test_accepts_configured_job_name_and_alias(self):
         for job_name in ("staging-job", "stage"):
@@ -42,7 +39,7 @@ class BuildStartWebhookTest(unittest.TestCase):
                 self.assertEqual(response.status_code, 202)
                 self.assertTrue(response.json()["accepted"])
                 self.callback.assert_awaited_once()
-                self.assertEqual(self.callback.call_args.args[0].job_name, job_name)
+                self.assertEqual(self.callback.call_args.args[0].job_name, "staging-job")
 
     def test_rejects_unknown_job_without_dispatch(self):
         response = self.client.post(
@@ -79,10 +76,10 @@ class BuildStartWebhookTest(unittest.TestCase):
         self.assertEqual(self.callback.call_args.args[0].phase, "CHECKOUT_COMPLETED")
 
     def test_rejects_ambiguous_job_without_dispatch(self):
-        self.configs["other"] = SimpleNamespace(
-            alias="other", jenkins_job_name="staging-job"
+        self.config.jenkins_job["other-job"] = JenkinsJobConfig(env="test", codebase="stage")
+        response = self.client.post(
+            "/webhook/jenkins/build_start", json=dict(self.payload, job_name="stage")
         )
-        response = self.client.post("/webhook/jenkins/build_start", json=self.payload)
         self.assertEqual(response.status_code, 400)
         self.callback.assert_not_called()
 

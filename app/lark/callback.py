@@ -5,7 +5,7 @@ from collections import OrderedDict
 import lark_oapi
 
 from app.agents import ddl_notice_agent, devopsAgentV2
-from app.config import get_config, resolve_codebase
+from app.config import get_config
 from app.lark import get_lark_client
 from app.lark.handlers import handle_agent_output
 from app.lark.model import (
@@ -27,7 +27,7 @@ _COMPLETED_BUILD_LIMIT = 1024
 
 
 async def jenkins_failure_callback(event: JenkinsBuildEvent) -> None:
-    notify_chat_id = get_config()["lark"]["notify_chat_id"]
+    notify_chat_id = get_config().lark.notify_chat_id
     if not notify_chat_id:
         logger.error("lark.notify_chat_id 未配置，无法发送飞书通知")
         return
@@ -56,10 +56,9 @@ async def jenkins_failure_callback(event: JenkinsBuildEvent) -> None:
 
     card_message_id = response_data.message_id
 
-    alias = resolve_codebase(event.job_name).alias
     task = asyncio.create_task(
         devopsAgentV2.analyze_failed_build(
-            alias,
+            event.job_name,
             event.build_number,
             lambda t: lark_client.update_alarm_card(
                 UpdateAlarmCardPayload(
@@ -72,19 +71,28 @@ async def jenkins_failure_callback(event: JenkinsBuildEvent) -> None:
     )
     task.add_done_callback(
         lambda t: _finish_failure_analysis(
-            t, card_message_id, receive_id_type, notify_chat_id,
+            t,
+            card_message_id,
+            receive_id_type,
+            notify_chat_id,
             event.build_number,
         )
     )
 
 
 def _finish_failure_analysis(
-    task: asyncio.Task, message_id: str, receive_id_type: str, receive_id: str,
+    task: asyncio.Task,
+    message_id: str,
+    receive_id_type: str,
+    receive_id: str,
     source_build_number: int,
 ) -> None:
     try:
         handle_agent_output(
-            message_id, receive_id_type, receive_id, task.result(),
+            message_id,
+            receive_id_type,
+            receive_id,
+            task.result(),
             source_build_number=source_build_number,
         )
     except Exception:
@@ -103,7 +111,7 @@ async def jenkins_start_callback(event: JenkinsBuildEvent) -> None:
     if not event.codebase_confg:
         return
 
-    key = (event.codebase_confg.alias, event.build_number)
+    key = (event.job_name, event.build_number)
     if key in _running_builds or key in _completed_builds:
         return
 
@@ -112,23 +120,19 @@ async def jenkins_start_callback(event: JenkinsBuildEvent) -> None:
     try:
         if key not in _pending_build_reports:
             build_changes = await asyncio.to_thread(
-                collect_build_changes, event.codebase_confg, event.build_number
+                collect_build_changes, event.codebase_confg, event.build_number, job_name=event.job_name
             )
             commits: dict[str, list[str]] = {}
-            github_repository = event.codebase_confg.github_repository
+            github_repository = getattr(event.codebase_confg, "github_repository", None)
             for commit_id, detail in build_changes.commits.items():
                 if github_repository:
                     open_id = await asyncio.to_thread(resolve_commit_open_id, github_repository, commit_id)
                 else:
-                    open_id = await asyncio.to_thread(
-                        resolve_open_id, email=detail["email"], name=detail["name"]
-                    )
+                    open_id = await asyncio.to_thread(resolve_open_id, email=detail["email"], name=detail["name"])
                 if open_id:
                     commits.setdefault(open_id, []).append(commit_id)
 
-            reports = (
-                await ddl_notice_agent.review_code(event, commits) if commits else {}
-            )
+            reports = await ddl_notice_agent.review_code(event, commits) if commits else {}
             _pending_build_reports[key] = dict(reports)
 
         pending = _pending_build_reports[key]

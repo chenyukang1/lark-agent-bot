@@ -22,9 +22,9 @@ class ImageAnalyzeAgent:
     def __init__(self) -> None:
         config = get_config()
         self._llm = ChatOpenAI(
-            api_key=config["dashscope_api_key"],
-            base_url=config["dashscope_api_host"],
-            model=config["dashscope_vision_model"],
+            api_key=config.agent.dashscope_api_key,
+            base_url=config.agent.dashscope_api_host,
+            model=config.agent.dashscope_vision_model,
             temperature=0.0,
         )
 

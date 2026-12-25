@@ -25,7 +25,7 @@ class SubAgentFactory:
 
     @classmethod
     def get_sub_agent(cls) -> BaseSubAgent:
-        agent_type = get_config()["sub_agent"] or "cursor"
+        agent_type = get_config().agent.sub_agent or "cursor"
         if agent_type not in cls._agent_instances:
             agent_class = cls.__agent_mapping.get(agent_type)
             if not agent_class:

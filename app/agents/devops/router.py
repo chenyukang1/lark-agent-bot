@@ -4,7 +4,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
-from app.config import get_config, get_semantics_hit_rule_prompt
+from app.config import get_config
 
 SYSTEM_PROMPT_TEMPLATE = """
 你是一个意图识别模型，请分析用户的输入，并将其归类为以下明确的意图之一。请以 JSON 格式输出
@@ -41,20 +41,24 @@ class DevopsRouterDecision(BaseModel):
 class DevopsRouter:
     def __init__(self):
         llm = ChatOpenAI(
-            api_key=get_config()["dashscope_api_key"],
-            base_url=get_config()["dashscope_api_host"],
+            api_key=get_config().agent.dashscope_api_key,
+            base_url=get_config().agent.dashscope_api_host,
             model="qwen-max",
             temperature=0.0,
         )
         self.structured_llm = llm.with_structured_output(DevopsRouterDecision)
 
     def route(self, user_input: str) -> DevopsRouterDecision:
+        semantics_hit_rule_prompt = "".join(
+            f"如果用户输入 {project.semantics_hit_rule}，则输出 {alias}\n"
+            for alias, project in get_config().codebase.items()
+        ) + "如果用户输入不命中任何语义命中规则，则输出空字符串"
         template = ChatPromptTemplate.from_messages(
             [
                 (
                     "system",
                     SYSTEM_PROMPT_TEMPLATE.format(
-                        semantics_hit_rule_prompt=get_semantics_hit_rule_prompt()
+                        semantics_hit_rule_prompt=semantics_hit_rule_prompt
                     ),
                 ),
                 ("human", "{user_input}"),

@@ -45,7 +45,6 @@ class BuildStartDedupTest(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(callback.jenkins_start_callback(self.event))
         try:
             await asyncio.wait_for(started.wait(), 2)
-            self.event.job_name = "stage"
             await callback.jenkins_start_callback(self.event)
         finally:
             release.set()
@@ -84,11 +83,11 @@ class BuildStartDedupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.review.await_count, 2)
         self.send.assert_not_called()
 
-    async def test_different_builds_and_codebases_are_independent(self):
+    async def test_different_builds_and_jobs_are_independent(self):
         await callback.jenkins_start_callback(self.event)
         self.event.build_number += 1
         await callback.jenkins_start_callback(self.event)
-        self.event.codebase_confg.alias = "other"
+        self.event.job_name = "other-job"
         await callback.jenkins_start_callback(self.event)
         self.assertEqual(self.review.await_count, 3)
 

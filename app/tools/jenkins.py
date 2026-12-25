@@ -8,9 +8,18 @@ from threading import Lock
 
 import jenkins
 
-from app.config import CodebaseConfig, get_config
+from app.config import CodebaseConfig, Config, JenkinsCredentials, get_config
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_job_name(config: Config, alias: str) -> str:
+    if alias in config.jenkins_job:
+        return alias
+    matches = [name for name, job in config.jenkins_job.items() if job.codebase == alias]
+    if len(matches) != 1:
+        raise ValueError(f"Jenkins Job 配置不存在或不唯一: {alias}")
+    return matches[0]
 
 
 class JenkinsClientPool:
@@ -19,62 +28,64 @@ class JenkinsClientPool:
         self._lock = Lock()
 
     def get_jenkins_client(self, alias: str) -> JenkinsClient:
-        client = self._pool.get(alias)
+        config = get_config()
+        job_name = resolve_job_name(config, alias)
+        client = self._pool.get(job_name)
         if client is not None:
             return client
 
         with self._lock:
-            client = self._pool.get(alias)
+            client = self._pool.get(job_name)
             if client is None:
-                codebase_config: CodebaseConfig = get_config()["codebase_configs"][alias]
-                client = JenkinsClient(
-                    codebase_config=codebase_config,
-                )
-                self._pool[alias] = client
+                job = config.jenkins_job[job_name]
+                try:
+                    project = config.codebase[job.codebase]
+                    credentials = config.jenkins[job.env]
+                except KeyError as exc:
+                    raise ValueError(f"Jenkins Job {job_name!r} 引用了不存在的配置: {exc}") from exc
+                client = JenkinsClient(project, job_name=job_name, credentials=credentials)
+                self._pool[job_name] = client
 
         return client
 
 
 class JenkinsClient:
-    def __init__(self, codebase_config: CodebaseConfig) -> None:
-        self._server = jenkins.Jenkins(
-            url=codebase_config.jenkins_url,
-            username=codebase_config.jenkins_user,
-            password=codebase_config.jenkins_token,
-        )
+    def __init__(self, codebase_config: CodebaseConfig, *, job_name: str, credentials: JenkinsCredentials) -> None:
+        self._server = jenkins.Jenkins(url=credentials.url, username=credentials.user, password=credentials.token)
+        self._job_name = job_name
+        self._jenkins_url = credentials.url
         self._codebase_config = codebase_config
         self._build_lock = Lock()
 
     def get_job_info(self) -> dict:
-        return self._server.get_job_info(self._codebase_config.jenkins_job_name)
+        return self._server.get_job_info(self._job_name)
 
     def get_build_info(self, build_number: int) -> dict:
-        return self._server.get_build_info(self._codebase_config.jenkins_job_name, build_number)
+        return self._server.get_build_info(self._job_name, build_number)
 
     def get_build_console_output(self, build_number: int) -> str:
-        return self._server.get_build_console_output(self._codebase_config.jenkins_job_name, build_number)
+        return self._server.get_build_console_output(self._job_name, build_number)
 
     def trigger_jenkins_build(self) -> str:
         """使用指定别名的 Jenkins 配置触发一次构建。"""
         try:
-            code_base_config = self._codebase_config
             queue_id = self.queue_build()
-            logger.info(f"Jenkins 打包已触发: job={code_base_config.jenkins_job_name}, queue_id={queue_id}")
-            job_url = f"{code_base_config.jenkins_url.rstrip('/')}/job/{code_base_config.jenkins_job_name}/"
+            logger.info(f"Jenkins 打包已触发: job={self._job_name}, queue_id={queue_id}")
+            job_url = f"{self._jenkins_url.rstrip('/')}/job/{self._job_name}/"
             return (
-                f"已触发 Jenkins 打包任务【{code_base_config.jenkins_job_name}】\n"
+                f"已触发 Jenkins 打包任务【{self._job_name}】\n"
                 f"队列 ID：{queue_id}\n"
                 f"Jenkins 地址：[查看任务]({job_url})"
             )
         except JenkinsBuildBusyError as e:
             return f"触发 Jenkins 打包失败: {e}"
         except Exception as e:
-            logger.exception(f"触发 Jenkins 打包失败: job={code_base_config.jenkins_job_name}")
+            logger.exception(f"触发 Jenkins 打包失败: job={self._job_name}")
             return f"触发 Jenkins 打包失败: {e}"
 
     def queue_build(self) -> int:
         """Submit only when this Job has no running or queued build."""
-        job_name = self._codebase_config.jenkins_job_name
+        job_name = self._job_name
         if not self._build_lock.acquire(blocking=False):
             raise JenkinsBuildBusyError(f"任务【{job_name}】正在提交打包请求，请稍后重试。")
         try:
@@ -132,7 +143,7 @@ class JenkinsClient:
         :return error_snippets: 从控制台提取的错误片段
         :return git_branch: Git 分支名称
         """
-        job_name = self._codebase_config.jenkins_job_name
+        job_name = self._job_name
         try:
             job_info = self.get_job_info()
             last_failed_build = job_info.get("lastFailedBuild")
@@ -157,7 +168,7 @@ class JenkinsClient:
         console_log = self.get_build_console_output(build_number)
         change_sets = [build_info.get("changeSet") or {}, *(build_info.get("changeSets") or [])]
         payload = {
-            "jenkins_job_name": self._codebase_config.jenkins_job_name,
+            "jenkins_job_name": self._job_name,
             "build_number": build_number,
             "build_url": build_info["url"].rstrip("/"),
             "duration_ms": build_info.get("duration", 0),
@@ -173,8 +184,8 @@ class JenkinsClient:
             "project_path": self._codebase_config.project_path,
             "git_branch": self._codebase_config.git_branch,
         }
-        if self._codebase_config.github_repository:
-            payload["github_repository"] = self._codebase_config.github_repository
+        if github_repository := getattr(self._codebase_config, "github_repository", None):
+            payload["github_repository"] = github_repository
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     def extract_jenkins_build_errors(self, console_log: str, max_lines: int = 60) -> str:

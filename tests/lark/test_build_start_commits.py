@@ -12,7 +12,7 @@ from app.tools.git import GitRepository
 class BuildStartCommitsTest(unittest.IsolatedAsyncioTestCase):
     async def test_passes_only_jenkins_commits_grouped_by_recipient(self):
         event = SimpleNamespace(
-            codebase_confg=SimpleNamespace(alias="stage", github_repository=None), build_number=42
+            job_name="staging-job", codebase_confg=SimpleNamespace(alias="stage", github_repository=None), build_number=42
         )
         commits = {
             "a" * 40: {"name": "Alice", "email": "alice@example.com"},
@@ -26,14 +26,14 @@ class BuildStartCommitsTest(unittest.IsolatedAsyncioTestCase):
             patch.object(callback, "ddl_notice_agent", agent),
         ):
             await callback.jenkins_start_callback(event)
-        collect.assert_called_once_with(event.codebase_confg, 42)
+        collect.assert_called_once_with(event.codebase_confg, 42, job_name="staging-job")
         review.assert_awaited_once_with(
             event, {"ou_alice": ["a" * 40], "ou_bob": ["b" * 40]}
         )
 
     async def test_empty_change_set_skips_review(self):
         event = SimpleNamespace(
-            codebase_confg=SimpleNamespace(alias="stage", github_repository=None), build_number=43
+            job_name="staging-job", codebase_confg=SimpleNamespace(alias="stage", github_repository=None), build_number=43
         )
         review = AsyncMock()
         agent = SimpleNamespace(review_code=review, send_ddl_notice=AsyncMock())
@@ -46,7 +46,7 @@ class BuildStartCommitsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_github_groups_different_emails_for_same_author_and_skips_unmapped(self):
         event = SimpleNamespace(
-            codebase_confg=SimpleNamespace(alias="stage", github_repository="org/repo"),
+            job_name="staging-job", codebase_confg=SimpleNamespace(alias="stage", github_repository="org/repo"),
             build_number=44,
         )
         first, second, unknown = "a" * 40, "b" * 40, "c" * 40

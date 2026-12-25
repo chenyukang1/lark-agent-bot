@@ -1,9 +1,10 @@
 import os
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
+from app.config import CodebaseConfig, Config, JenkinsCredentials, JenkinsJobConfig, LarkConfig
 from app.webhook import app as webhook
 
 
@@ -15,15 +16,17 @@ class WebhookTest(unittest.TestCase):
             "build_url": "https://example.com/42",
             "phase": "CHECKOUT_COMPLETED",
         }
-        self.enterContext(patch.object(
-            webhook, "get_config", return_value={"lark": {"notify_chat_id": "oc_test"}}
-        ))
+        config = Config(
+            jenkins={"test": JenkinsCredentials(url="https://example.com", user="bot", token="token")},
+            jenkins_job={"staging-job": JenkinsJobConfig(env="test", codebase="stage")},
+            codebase={"stage": CodebaseConfig(alias="stage", project_path="/tmp/stage",
+                                             git_branch="main", semantics_hit_rule="stage")},
+            lark=LarkConfig(notify_chat_id="oc_test"),
+        )
+        self.enterContext(patch.object(webhook, "get_config", return_value=config))
 
     def test_health_and_build_start_dispatch(self):
         with (
-            patch.object(
-                webhook, "resolve_codebase", return_value=MagicMock(alias="stage")
-            ),
             patch.object(
                 webhook, "jenkins_start_callback", new_callable=AsyncMock
             ) as notify,
@@ -40,7 +43,6 @@ class WebhookTest(unittest.TestCase):
 
     def test_failure_dispatch_and_invalid_build_number(self):
         with (
-            patch.object(webhook, "resolve_codebase", return_value=MagicMock(alias="stage")),
             patch.object(
                 webhook, "jenkins_failure_callback", new_callable=AsyncMock
             ) as notify,
@@ -57,7 +59,6 @@ class WebhookTest(unittest.TestCase):
 
     def test_build_start_phase_filter_and_unknown_job(self):
         with (
-            patch.object(webhook, "resolve_codebase", return_value=MagicMock(alias="stage")) as resolve,
             patch.object(webhook, "jenkins_start_callback", new_callable=AsyncMock) as notify,
             TestClient(webhook.app) as client,
         ):
@@ -72,8 +73,7 @@ class WebhookTest(unittest.TestCase):
             notify.assert_awaited_once()
             self.assertEqual(notify.call_args.args[0].phase, "CHECKOUT_COMPLETED")
             notify.reset_mock()
-            resolve.side_effect = ValueError("unknown job")
-            self.assertEqual(client.post("/webhook/jenkins/build_start", json=self.payload).status_code, 400)
+            self.assertEqual(client.post("/webhook/jenkins/build_start", json=dict(self.payload, job_name="unknown")).status_code, 400)
             self.assertEqual(client.post("/webhook/jenkins/build_start", json=dict(self.payload, build_number=0)).status_code, 422)
             notify.assert_not_called()
 
@@ -94,7 +94,6 @@ class WebhookTest(unittest.TestCase):
     def test_configured_webhook_token_rejects_missing_or_wrong_header(self):
         with (
             patch.dict("os.environ", {"WEBHOOK_TOKEN": "test-secret"}),
-            patch.object(webhook, "resolve_codebase", return_value=MagicMock(alias="stage")),
             patch.object(webhook, "jenkins_start_callback", new_callable=AsyncMock) as start,
             patch.object(webhook, "jenkins_failure_callback", new_callable=AsyncMock) as fail,
             TestClient(webhook.app) as client,

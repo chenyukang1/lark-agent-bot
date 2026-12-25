@@ -26,8 +26,8 @@ class QaAgent:
     def __init__(self) -> None:
         config = get_config()
         llm = ChatOpenAI(
-            api_key=config["dashscope_api_key"],
-            base_url=config["dashscope_api_host"],
+            api_key=config.agent.dashscope_api_key,
+            base_url=config.agent.dashscope_api_host,
             model="qwen3.6-flash",
             temperature=0.0,
         )

@@ -1,4 +1,5 @@
 import json
+from unittest.mock import MagicMock
 import subprocess
 import tempfile
 import unittest
@@ -25,8 +26,7 @@ class CodeToolsTest(unittest.TestCase):
                  "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
         self.sha = self.git("rev-parse", "HEAD").strip()
         self.config = CodebaseConfig(
-            alias="api", jenkins_job_name="api-build", jenkins_url="https://example.test",
-            jenkins_user="private-user", jenkins_token="private-token",
+            alias="api",
             project_path=str(self.root), git_branch="main", semantics_hit_rule="API 服务",
         )
         self.tools = {tool.name: tool for tool in create_tools({"api": self.config})}
@@ -78,13 +78,14 @@ class CodeToolsTest(unittest.TestCase):
             self.call("resolve_revision", alias="unknown")
 
     def test_failed_build_uses_exact_number_and_hides_local_path(self):
-        with patch("app.tools.jenkins.JenkinsClient") as client:
-            client.return_value.get_failed_build_info.return_value = json.dumps({
+        with patch("app.tools.JENKINS_CLIENT_POOL.get_jenkins_client", return_value=MagicMock()) as pool:
+            client = pool.return_value
+            client.get_failed_build_info.return_value = json.dumps({
                 "build_number": 42, "project_path": str(self.root),
                 "build_errors": "x" * 13_000, "server_errors": "",
             })
             result = self.call("get_failed_build", alias="api", build_number=42)
-        client.return_value.get_failed_build_info.assert_called_once_with(42)
+        client.get_failed_build_info.assert_called_once_with(42)
         self.assertNotIn("project_path", result)
         self.assertEqual(len(result["build_errors"]), 12_000)
         self.assertTrue(result["build_errors_truncated"])

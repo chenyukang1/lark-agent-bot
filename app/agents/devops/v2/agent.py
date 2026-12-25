@@ -38,7 +38,7 @@ class DevopsAgentV2:
         elif decision.intent == "code_qa":
             codebase_config = self._resolve_codebase(decision.alias)
             if codebase_config is None:
-                available = "、".join(get_config()["codebase_configs"].keys())
+                available = "、".join(get_config().codebase.keys())
                 if decision.alias:
                     return (
                         decision,
@@ -85,7 +85,7 @@ class DevopsAgentV2:
         return decision, content
 
     def _resolve_codebase(self, alias: str | None) -> CodebaseConfig | None:
-        configs = get_config()["codebase_configs"]
+        configs = get_config().codebase
         if alias:
             return configs.get(alias)
         if len(configs) == 1:

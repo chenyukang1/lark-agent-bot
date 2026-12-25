@@ -12,7 +12,7 @@ from app.agents.devops.v2.specialists.image import ImageAnalyzeAgent
 from app.agents.devops.v3.agent import DevopsAgentV3
 from app.config import get_config
 from app.lark.client import LarkClient
-from app.tools.jenkins import JenkinsClient
+from app.tools.jenkins import JenkinsClientPool
 from app.webhook.app import app as webhook_app
 
 
@@ -23,6 +23,10 @@ class ConfigFileTest(unittest.TestCase):
         self.root = Path(temporary.name)
         self.path = self.root / "config.yaml"
         self.example = (Path(__file__).resolve().parents[1] / "config.example.yaml").read_text(encoding="utf-8")
+        data = yaml.safe_load(self.example)
+        for alias, project in data["codebase"].items():
+            project["alias"] = alias
+        self.example = yaml.safe_dump(data)
         self.path.write_text(self.example, encoding="utf-8")
         self.enterContext(patch.dict(os.environ, {
             "CONFIG_PATH": str(self.path),
@@ -34,45 +38,31 @@ class ConfigFileTest(unittest.TestCase):
         get_config.cache_clear()
         self.addCleanup(get_config.cache_clear)
 
-    def test_projects_share_a_jenkins_connection_and_read_token_from_environment(self):
+    def test_job_uses_its_configured_account_and_codebase(self):
         token = "fixture-token: #"
-        os.environ.update({"JENKINS_TEST_TOKEN": token, token: "different-token"})
-        configs = get_config()["codebase_configs"]
-        self.assertEqual(set(configs), {"alias_1", "alias_2"})
-        first, second = configs["alias_1"], configs["alias_2"]
-        self.assertEqual(first.jenkins_url, second.jenkins_url)
-        self.assertEqual(first.jenkins_user, second.jenkins_user)
-        self.assertEqual(first.jenkins_token, token)
-        self.assertEqual(second.jenkins_token, token)
-        self.assertNotEqual(first.jenkins_job_name, second.jenkins_job_name)
-        self.assertNotIn(token, repr(first))
+        os.environ["JENKINS_TEST_TOKEN"] = token
+        config = get_config()
+        pool = JenkinsClientPool()
         with patch("app.tools.jenkins.jenkins.Jenkins") as sdk:
-            JenkinsClient(first)
-        sdk.assert_called_once_with(url=first.jenkins_url, username=first.jenkins_user, password=token)
+            client = pool.get_jenkins_client("lark-bot-job")
+            self.assertIs(pool.get_jenkins_client("lark-bot"), client)
+            client.get_build_info(42)
+        account = config.jenkins["test"]
+        sdk.assert_called_once_with(url=account.url, username=account.user, password=token)
+        sdk.return_value.get_build_info.assert_called_once_with("lark-bot-job", 42)
+        self.assertNotIn(token, repr(account))
 
-    def test_legacy_jenkins_token_env_setting_still_works(self):
-        data = yaml.safe_load(self.example)
-        connection = data["jenkins"]["test"]
-        del connection["jenkins_token"]
-        connection["jenkins_token_env"] = "JENKINS_TEST_TOKEN"
-        self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
-
-        self.assertEqual(get_config()["codebase_configs"]["alias_1"].jenkins_token, "fixture-token")
-
-    def test_reports_missing_or_blank_jenkins_token(self):
+    def test_reports_missing_jenkins_token(self):
         del os.environ["JENKINS_TEST_TOKEN"]
-        with self.assertRaisesRegex(ValueError, r"jenkins\.test\.jenkins_token.*JENKINS_TEST_TOKEN"):
-            get_config()
-        os.environ["JENKINS_TEST_TOKEN"] = " "
-        with self.assertRaisesRegex(ValueError, r"Jenkins 环境 'test' 的 Token 为空或未配置"):
+        with self.assertRaisesRegex(ValueError, r"jenkins\.test\.token.*JENKINS_TEST_TOKEN"):
             get_config()
 
     def test_invalid_jenkins_token_does_not_appear_in_startup_traceback(self):
         data = yaml.safe_load(self.example)
-        data["jenkins"]["test"]["jenkins_token"] = ["${JENKINS_TEST_TOKEN}"]
+        data["jenkins"]["test"]["token"] = ["${JENKINS_TEST_TOKEN}"]
         self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
 
-        with self.assertRaisesRegex(ValueError, r"jenkins\.test\.jenkins_token"):
+        with self.assertRaisesRegex(ValueError, r"jenkins\.test\.token"):
             try:
                 get_config()
             except ValueError:
@@ -82,8 +72,8 @@ class ConfigFileTest(unittest.TestCase):
     def test_expands_environment_references_in_yaml_values(self):
         data = yaml.safe_load(self.example)
         data["agent"]["dashscope_api_host"] = "${CONFIG_TEST_API_HOST}"
-        data["codebases"][0]["semantics_hit_rule"] = "${CONFIG_TEST_RULE}"
-        data["codebases"][1]["semantics_hit_rule"] = "literal ${UNDEFINED}"
+        data["codebase"]["lark-bot"]["semantics_hit_rule"] = "${CONFIG_TEST_RULE}"
+        data["codebase"]["project_2"]["semantics_hit_rule"] = "literal ${UNDEFINED}"
         data["lark"]["user"]["${UNDEFINED}"] = "${CONFIG_TEST_USER}"
         self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
         os.environ.update(
@@ -94,18 +84,18 @@ class ConfigFileTest(unittest.TestCase):
 
         config = get_config()
 
-        self.assertEqual(config["dashscope_api_host"], "https://agent.example.com/v1")
-        projects = config["codebase_configs"]
-        self.assertEqual(projects["alias_1"].semantics_hit_rule, "key: # comment\n${UNDEFINED}")
-        self.assertEqual(projects["alias_2"].semantics_hit_rule, "literal ${UNDEFINED}")
-        self.assertEqual(config["lark"]["user"]["${undefined}"], "ou_fixture")
+        self.assertEqual(config.agent.dashscope_api_host, "https://agent.example.com/v1")
+        projects = config.codebase
+        self.assertEqual(projects["lark-bot"].semantics_hit_rule, "key: # comment\n${UNDEFINED}")
+        self.assertEqual(projects["project_2"].semantics_hit_rule, "literal ${UNDEFINED}")
+        self.assertEqual(config.lark.user["${UNDEFINED}"], "ou_fixture")
 
     def test_missing_environment_reference_names_the_config_field(self):
         data = yaml.safe_load(self.example)
-        data["codebases"][0]["project_path"] = "${MISSING_PROJECT_PATH}"
+        data["codebase"]["lark-bot"]["project_path"] = "${MISSING_PROJECT_PATH}"
         self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
 
-        with self.assertRaisesRegex(ValueError, r"codebases\.0\.project_path.*MISSING_PROJECT_PATH"):
+        with self.assertRaisesRegex(ValueError, r"codebase\.lark-bot\.project_path.*MISSING_PROJECT_PATH"):
             get_config()
 
     def test_webhook_lifespan_uses_existing_environment(self):
@@ -139,9 +129,9 @@ class ConfigFileTest(unittest.TestCase):
         lark_builder.return_value.app_id.assert_called_once_with("your_app_id")
         builder = lark_builder.return_value
         builder.app_id.return_value.app_secret.assert_called_once_with("fixture-lark-secret")
-        self.assertEqual(config["lark"]["notify_chat_id"], "your_notify_chat_id")
-        self.assertEqual(config["notify_department_id"], "your_notify_department_id")
-        self.assertEqual(config["sub_agent"], "claude")
+        self.assertEqual(config.lark.notify_chat_id, "your_notify_chat_id")
+        self.assertEqual(config.lark.notify_department_id, "your_notify_department_id")
+        self.assertEqual(config.agent.sub_agent, "claude")
         image_model.assert_called_once_with(
             api_key="fixture-dashscope-key",
             base_url="https://dashscope.example.com/v1",
@@ -149,7 +139,7 @@ class ConfigFileTest(unittest.TestCase):
             temperature=0.0,
         )
 
-    def test_existing_yaml_without_lark_and_agent_reads_legacy_environment(self):
+    def test_yaml_without_optional_lark_and_agent_sections_uses_defaults(self):
         data = yaml.safe_load(self.example)
         del data["lark"], data["agent"]
         self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -160,17 +150,17 @@ class ConfigFileTest(unittest.TestCase):
             SUB_AGENT="cursor",
         )
         config = get_config()
-        self.assertEqual(config["lark"]["app_id"], "legacy-app")
-        self.assertEqual(config["lark"]["notify_chat_id"], "oc_legacy")
-        self.assertEqual(config["lark"]["user"], {})
-        self.assertEqual(config["dashscope_api_host"], "https://legacy.example.com/v1")
-        self.assertEqual(config["dashscope_api_key"], "fixture-dashscope-key")
-        self.assertEqual(config["dashscope_vision_model"], "qwen-vl-max")
-        self.assertEqual(config["sub_agent"], "cursor")
+        self.assertIsNone(config.lark.app_id)
+        self.assertIsNone(config.lark.notify_chat_id)
+        self.assertEqual(config.lark.user, {})
+        self.assertIsNone(config.agent.dashscope_api_host)
+        self.assertIsNone(config.agent.dashscope_api_key)
+        self.assertEqual(config.agent.dashscope_vision_model, "qwen-vl-max")
+        self.assertIsNone(config.agent.sub_agent)
 
-    def test_lark_user_mapping_normalizes_email_and_numeric_author_ids(self):
+    def test_lark_config_keeps_yaml_mapping_keys_and_values(self):
         data = yaml.safe_load(self.example)
         data["lark"]["user"] = {" User@Example.com ": " ou_from_email ", 1234: "ou_from_github"}
         self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
-        mapping = get_config()["lark"]["user"]
-        self.assertEqual(mapping, {"user@example.com": "ou_from_email", "1234": "ou_from_github"})
+        mapping = get_config().lark.user
+        self.assertEqual(mapping, {" User@Example.com ": " ou_from_email ", 1234: "ou_from_github"})

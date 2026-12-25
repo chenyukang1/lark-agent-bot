@@ -1,22 +1,24 @@
 import unittest
 from unittest.mock import patch
 
-from app.config import CodebaseConfig
+from app.config import CodebaseConfig, JenkinsCredentials
 from app.tools.jenkins import JenkinsClient
 
 
 class RebuildResultTest(unittest.TestCase):
     def setUp(self):
         config = CodebaseConfig(
-            alias="stage", jenkins_job_name="job", jenkins_url="https://example.com",
-            jenkins_user="user", jenkins_token="token", project_path="/tmp/repo",
+            alias="stage", project_path="/tmp/repo",
             git_branch="main", semantics_hit_rule="stage",
         )
         factory = patch("app.tools.jenkins.jenkins.Jenkins")
         self.server = factory.start().return_value
         self.server.get_info.return_value = {"inQueue": False, "allBuilds": []}
         self.addCleanup(factory.stop)
-        self.client = JenkinsClient(config)
+        self.client = JenkinsClient(
+            config, job_name="job",
+            credentials=JenkinsCredentials(url="https://example.com", user="user", token="token"),
+        )
 
     def test_queue_id_resolves_to_finished_build(self):
         self.server.build_job.return_value = 123

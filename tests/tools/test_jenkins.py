@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from app.agents.devops.v1 import tools as v1_tools
-from app.config import CodebaseConfig
+from app.config import CodebaseConfig, JenkinsCredentials
 from app.tools import collect_build_changes
 from app.tools.jenkins import JenkinsBuildBusyError, JenkinsBuildException, JenkinsClient
 
@@ -13,10 +13,6 @@ class JenkinsClientTest(unittest.TestCase):
     def setUp(self):
         self.config = CodebaseConfig(
             alias="stage",
-            jenkins_job_name="folder/staging",
-            jenkins_url="https://jenkins.example.com",
-            jenkins_user="user",
-            jenkins_token="token",
             project_path="/tmp/project",
             git_branch="staging",
             semantics_hit_rule="staging",
@@ -37,7 +33,10 @@ class JenkinsClientTest(unittest.TestCase):
         self.server.get_build_console_output.return_value = "BUILD FAILURE\ncompile error"
         self.server.build_job.return_value = 123
         self.server.get_info.return_value = {"inQueue": False, "allBuilds": []}
-        self.client = JenkinsClient(self.config)
+        self.client = JenkinsClient(
+            self.config, job_name="folder/staging",
+            credentials=JenkinsCredentials(url="https://jenkins.example.com", user="user", token="token"),
+        )
 
     def test_operations_use_bound_job_instead_of_alias(self):
         self.assertEqual(self.client.get_job_info(), self.server.get_job_info.return_value)
@@ -148,7 +147,7 @@ class JenkinsClientTest(unittest.TestCase):
 
     def test_v1_tool_uses_bound_job(self):
         with patch.object(
-            v1_tools, "get_config", return_value={"codebase_configs": {"stage": self.config}}
+            v1_tools.JENKINS_CLIENT_POOL, "get_jenkins_client", return_value=self.client
         ):
             payload = json.loads(v1_tools.get_latest_failed_build_info("stage"))
         self.assertEqual(payload["build_number"], 42)
@@ -158,7 +157,7 @@ class JenkinsClientTest(unittest.TestCase):
 
     def test_v1_console_tool_uses_bound_job(self):
         with patch.object(
-            v1_tools, "get_config", return_value={"codebase_configs": {"stage": self.config}}
+            v1_tools.JENKINS_CLIENT_POOL, "get_jenkins_client", return_value=self.client
         ):
             result = v1_tools.extract_failed_build_console_errors("stage")
         self.assertIn("BUILD FAILURE", result)

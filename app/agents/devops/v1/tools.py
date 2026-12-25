@@ -6,9 +6,9 @@ from typing import Any
 import lark_oapi as lark
 
 from app.config import get_config
-from app.tools import BUILD_LOG_PARSER
+from app.tools import BUILD_LOG_PARSER, JENKINS_CLIENT_POOL
 from app.tools.git import GitRepository
-from app.tools.jenkins import JenkinsClient
+from app.tools.jenkins import JenkinsClient, resolve_job_name
 
 # Each agent invocation has its own synchronization state.
 _synced_repos: ContextVar[set[str] | None] = ContextVar("synced_repos", default=None)
@@ -89,8 +89,7 @@ def extract_failed_build_console_errors(job_name: str) -> str:
 
 
 def _get_jenkins_server(job_name: str) -> JenkinsClient:
-    config = get_config()["codebase_configs"][job_name]
-    return JenkinsClient(codebase_config=config)
+    return JENKINS_CLIENT_POOL.get_jenkins_client(job_name)
 
 
 def _resolve_failed_build(server: JenkinsClient) -> tuple[int, str] | None:
@@ -363,7 +362,11 @@ def blame_file_at_line(file_path: str, line_number: int, job_name: str) -> str:
 
 
 def _resolve_project_path(job_name: str) -> str:
-    return get_config()["codebase_configs"][job_name].project_path
+    config = get_config()
+    if job_name in config.codebase:
+        return config.codebase[job_name].project_path
+    job = config.jenkins_job[resolve_job_name(config, job_name)]
+    return config.codebase[job.codebase].project_path
 
 
 def _pull_latest_changes(project_path: str) -> str | None:

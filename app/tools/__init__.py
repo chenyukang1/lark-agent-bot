@@ -17,8 +17,8 @@ class BuildChanges:
     patches: str
 
 
-def collect_build_changes(config: CodebaseConfig, build_number: int) -> BuildChanges:
-    server = JENKINS_CLIENT_POOL.get_jenkins_client(config.alias)
+def collect_build_changes(config: CodebaseConfig, build_number: int, *, job_name: str | None = None) -> BuildChanges:
+    server = JENKINS_CLIENT_POOL.get_jenkins_client(job_name or config.alias)
     build = server.get_build_info(build_number)
     if "changeSet" not in build and "changeSets" not in build:
         raise ValueError("构建缺少 changeSet/changeSets，无法确定提交范围")

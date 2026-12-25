@@ -22,14 +22,14 @@ class DevopsAgentV3:
             config = get_config()
             if model is None:
                 model = ChatOpenAI(
-                    api_key=config["dashscope_api_key"],
-                    base_url=config["dashscope_api_host"],
+                    api_key=config.agent.dashscope_api_key,
+                    base_url=config.agent.dashscope_api_host,
                     model="qwen-max", temperature=0.0,
                 )
             if tools is None:
                 from .tools import create_tools
 
-                tools = create_tools(config["codebase_configs"])
+                tools = create_tools(config.codebase)
         self.harness = AgentHarness(model, tools, checkpointer=checkpointer)
 
     async def run(

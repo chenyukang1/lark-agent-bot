@@ -1,16 +1,18 @@
 import unittest
 from unittest.mock import patch
 
+from types import SimpleNamespace
+
+from app.config import LarkConfig
 from app.lark import users
 from app.lark.users import resolve_open_id
 
 
 class ResolveOpenIdTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.config = {
-            "lark": {"user": {"user@example.com": "ou_from_email"}},
-            "notify_department_id": "od_test",
-        }
+        self.config = SimpleNamespace(lark=LarkConfig(
+            user={"user@example.com": "ou_from_email"}, notify_department_id="od_test"
+        ))
         self.enterContext(patch.object(users, "get_config", return_value=self.config))
 
     def test_returns_empty_when_name_and_email_missing(self) -> None:
@@ -42,7 +44,7 @@ class ResolveOpenIdTest(unittest.TestCase):
         self.assertEqual(result, "ou_lower")
 
     def test_returns_empty_when_only_name_and_department_not_configured(self) -> None:
-        self.config["notify_department_id"] = None
+        self.config.lark.notify_department_id = None
         self.assertEqual(resolve_open_id(name="张三", email=None), "")
 
     @patch.object(users, "get_lark_client")
@@ -59,7 +61,7 @@ class ResolveOpenIdTest(unittest.TestCase):
 
 class ResolveGitHubAuthorTest(unittest.TestCase):
     def test_mapping_supports_feishu_user_id_and_open_id(self):
-        config = {"lark": {"user": {"1234": "your_user_id", "5678": "ou_another_user"}}}
+        config = SimpleNamespace(lark=LarkConfig(user={1234: "your_user_id", "5678": "ou_another_user"}))
         with (
             patch.object(users, "get_config", return_value=config),
             patch.object(users, "get_commit_author_id", side_effect=[1234, 5678, 9999, None]),

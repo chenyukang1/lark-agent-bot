@@ -9,13 +9,13 @@ def resolve_open_id(*, email: str | None, name: str | None = None) -> str:
         return ""
 
     config = get_config()
-    mapping = config["lark"]["user"]
+    mapping = {str(key).strip().lower(): value.strip() for key, value in config.lark.user.items() if value.strip()}
     open_id = mapping.get(email.lower(), "") if email else ""
 
     if open_id:
         return open_id
 
-    notify_department_id = config["notify_department_id"]
+    notify_department_id = config.lark.notify_department_id
     if not notify_department_id or not name:
         return ""
 
@@ -25,7 +25,7 @@ def resolve_open_id(*, email: str | None, name: str | None = None) -> str:
 
 def resolve_commit_open_id(repository: str, commit_sha: str) -> str:
     """Resolve an exact GitHub commit to Feishu without looking up any email."""
-    mapping = get_config()["lark"]["user"]
+    mapping = {str(key).strip(): value.strip() for key, value in get_config().lark.user.items() if value.strip()}
     if not mapping:
         return ""
     author_id = get_commit_author_id(repository, commit_sha)

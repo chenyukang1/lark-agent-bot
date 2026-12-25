@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.agents.devops.router import DevopsRouterDecision
@@ -9,10 +10,6 @@ from app.config import CodebaseConfig
 def _config(alias: str) -> CodebaseConfig:
     return CodebaseConfig(
         alias=alias,
-        jenkins_job_name=alias,
-        jenkins_url="https://example.com",
-        jenkins_user="user",
-        jenkins_token="token",
         project_path=f"/tmp/{alias}",
         git_branch="main",
         semantics_hit_rule=alias,
@@ -35,7 +32,7 @@ class CodeQaTest(unittest.IsolatedAsyncioTestCase):
 
         with patch(
             "app.agents.devops.v2.agent.get_config",
-            return_value={"codebase_configs": {"api": config}},
+            return_value=SimpleNamespace(codebase={"api": config}),
         ):
             decision, content = await agent.handle_user_query(
                 "chat", "user", "接口在哪实现？", progress
@@ -52,7 +49,7 @@ class CodeQaTest(unittest.IsolatedAsyncioTestCase):
 
         with patch(
             "app.agents.devops.v2.agent.get_config",
-            return_value={"codebase_configs": {"api": config}},
+            return_value=SimpleNamespace(codebase={"api": config}),
         ):
             _, content = await agent.handle_user_query(
                 "chat", "user", "接口在哪实现？", progress
@@ -68,7 +65,7 @@ class CodeQaTest(unittest.IsolatedAsyncioTestCase):
 
         with patch(
             "app.agents.devops.v2.agent.get_config",
-            return_value={"codebase_configs": configs},
+            return_value=SimpleNamespace(codebase=configs),
         ):
             _, content = await agent.handle_user_query(
                 "chat", "user", "接口在哪实现？", progress
@@ -85,7 +82,7 @@ class CodeQaTest(unittest.IsolatedAsyncioTestCase):
 
         with patch(
             "app.agents.devops.v2.agent.get_config",
-            return_value={"codebase_configs": configs},
+            return_value=SimpleNamespace(codebase=configs),
         ):
             _, content = await agent.handle_user_query(
                 "chat", "user", "接口在哪实现？", progress
