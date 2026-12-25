@@ -14,24 +14,24 @@ lark:
 
 jenkins:
   test:
-    jenkins_url: https://test-jenkins.example.com
-    jenkins_user: lark-bot
-    jenkins_token: "${JENKINS_TEST_TOKEN}"
+    url: https://test-jenkins.example.com
+    user: lark-bot
+    token: "${JENKINS_TEST_TOKEN}"
 
-codebases:
-  - alias: alias_1
-    jenkins_env: test
-    jenkins_job_name: jenkins_job_name_1
-    semantics_hit_rule: semantics_hit_rule_1
-    project_path: /path/to/project_1
+jenkins_job:
+  lark-bot-job:
+    env: test
+    codebase: lark-bot
+
+codebase:
+  lark-bot:
     git_branch: main
-    github_repository: your-org/your-repo
-  - alias: alias_2
-    jenkins_env: test
-    jenkins_job_name: jenkins_job_name_2
-    semantics_hit_rule: semantics_hit_rule_2
+    project_path: /path/to/project_1
+    semantics_hit_rule: semantics_hit_rule_1
+  project_2:
     project_path: /path/to/project_2
     git_branch: main
+    semantics_hit_rule: semantics_hit_rule_2
 
 agent:
   sub_agent: claude
