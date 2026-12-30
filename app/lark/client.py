@@ -4,8 +4,6 @@ from datetime import datetime, timedelta, timezone
 
 import lark_oapi as lark
 from lark_oapi.api.contact.v3 import (
-    FindByDepartmentUserRequest,
-    FindByDepartmentUserResponse,
     GetUserRequest,
     GetUserResponse,
 )
@@ -40,7 +38,14 @@ logger = logging.getLogger(__name__)
 class LarkClient:
     def __init__(self, log_level: LogLevel = LogLevel.INFO):
         settings = get_config().lark
-        for name in ("app_id", "app_secret", "welcome_card_id", "alert_card_id", "rebuild_card_id", "ddl_notice_card_id"):
+        for name in (
+            "app_id",
+            "app_secret",
+            "welcome_card_id",
+            "alert_card_id",
+            "rebuild_card_id",
+            "ddl_notice_card_id",
+        ):
             if getattr(settings, name) is None:
                 raise ValueError(f"缺少飞书配置 lark.{name}")
         self.app_id = settings.app_id
@@ -51,12 +56,7 @@ class LarkClient:
         self.ddl_notice_card_id = settings.ddl_notice_card_id
         self.log_level = log_level
 
-        self._client = (
-            lark.Client.builder()
-            .app_id(self.app_id)
-            .app_secret(self.app_secret)
-            .build()
-        )
+        self._client = lark.Client.builder().app_id(self.app_id).app_secret(self.app_secret).build()
         self.event_handler = None
 
     def register_event_handler(self, event_handler: EventDispatcherHandler):
@@ -120,9 +120,7 @@ class LarkClient:
                 receive_id=payload.receive_id,
                 msg_type=payload.msg_type,
             )
-            logger.error(
-                f"send_message 业务失败: {error_detail.model_dump_json(ensure_ascii=False)}"
-            )
+            logger.error(f"send_message 业务失败: {error_detail.model_dump_json(ensure_ascii=False)}")
             raise LarkClientError(error_detail)
 
         return response
@@ -165,9 +163,7 @@ class LarkClient:
                     "template_variable": {
                         "report_content": payload.report_content,
                         "status": "分析中",
-                        "alarm_time": datetime.now(
-                            timezone(timedelta(hours=8))
-                        ).strftime("%Y-%m-%d %H:%M:%S (UTC+8)"),
+                        "alarm_time": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S (UTC+8)"),
                         "header_color": "green",
                     },
                 },
@@ -229,9 +225,7 @@ class LarkClient:
                     "template_id": self.ddl_notice_card_id,
                     "template_variable": {
                         "report_content": payload.report_content,
-                        "alarm_time": datetime.now(
-                            timezone(timedelta(hours=8))
-                        ).strftime("%Y-%m-%d %H:%M:%S (UTC+8)"),
+                        "alarm_time": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S (UTC+8)"),
                     },
                 },
             }
@@ -245,9 +239,7 @@ class LarkClient:
             ),
         )
 
-    def update_alarm_card(
-        self, payload: UpdateAlarmCardPayload
-    ) -> PatchMessageResponse:
+    def update_alarm_card(self, payload: UpdateAlarmCardPayload) -> PatchMessageResponse:
         try:
             payload = UpdateAlarmCardPayload.model_validate(payload)
         except ValidationError:
@@ -277,9 +269,7 @@ class LarkClient:
                         "header_color": header_colors[payload.report_type],
                         "report_content": payload.report_content,
                         "status": status_text[payload.status],
-                        "alarm_time": datetime.now(
-                            timezone(timedelta(hours=8))
-                        ).strftime("%Y-%m-%d %H:%M:%S (UTC+8)"),
+                        "alarm_time": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S (UTC+8)"),
                     },
                 },
             }
@@ -358,45 +348,3 @@ class LarkClient:
             return response.data.user.open_id or ""
         logger.warning("飞书 user_id 转换 open_id 失败: code=%s", response.code)
         return ""
-
-    def find_users_by_department(self, department_id: str) -> dict[str, str]:
-        users: dict[str, str] = {}
-        page_token = None
-        while True:
-            builder = (
-                FindByDepartmentUserRequest.builder()
-                .user_id_type("open_id")
-                .department_id_type("open_department_id")
-                .department_id(department_id)
-                .page_size(10)
-            )
-            if page_token:
-                builder.page_token(page_token)
-
-            request = builder.build()
-
-            try:
-                response: FindByDepartmentUserResponse = (
-                    self._client.contact.v3.user.find_by_department(request)  # type: ignore
-                )
-            except Exception as e:
-                logger.error("获取飞书用户信息失败: %s", e)
-                break
-
-            if not response.success():
-                logger.error("获取飞书用户信息失败: %d %s", response.code, response.msg)
-                break
-
-            if response.data is None or not response.data.items:
-                break
-
-            for item in response.data.items:
-                if item.nickname:
-                    users[item.nickname.lower()] = item.open_id
-
-            if response.data.has_more:
-                page_token = response.data.page_token
-            else:
-                break
-
-        return users

@@ -28,8 +28,9 @@ class JenkinsJobConfig(BaseModel):
 
 
 class CodebaseConfig(BaseModel):
-    project_path: str = Field(description="本地 Git 项目路径")
     git_branch: str = Field(description="Git 分支名称")
+    git_repository: str = Field(description="Git 仓库")
+    project_path: str = Field(description="本地 Git 项目路径")
     semantics_hit_rule: str = Field(description="语义命中规则，用于判断用户输入是否命中该配置")
 
 

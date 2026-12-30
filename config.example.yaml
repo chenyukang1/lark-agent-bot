@@ -30,11 +30,13 @@ jenkins_job:
 codebase:
   lark-bot:
     git_branch: main
+    git_repository: organizations/repo1
     project_path: /path/to/project_1
     semantics_hit_rule: semantics_hit_rule_1
   project_2:
+    git_branch: develop
+    git_repository: organizations/repo2
     project_path: /path/to/project_2
-    git_branch: main
     semantics_hit_rule: semantics_hit_rule_2
 
 agent:

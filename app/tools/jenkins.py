@@ -73,9 +73,7 @@ class JenkinsClient:
             logger.info(f"Jenkins 打包已触发: job={self._job_name}, queue_id={queue_id}")
             job_url = f"{self._jenkins_url.rstrip('/')}/job/{self._job_name}/"
             return (
-                f"已触发 Jenkins 打包任务【{self._job_name}】\n"
-                f"队列 ID：{queue_id}\n"
-                f"Jenkins 地址：[查看任务]({job_url})"
+                f"已触发 Jenkins 打包任务【{self._job_name}】\n队列 ID：{queue_id}\nJenkins 地址：[查看任务]({job_url})"
             )
         except JenkinsBuildBusyError as e:
             return f"触发 Jenkins 打包失败: {e}"
@@ -183,9 +181,8 @@ class JenkinsClient:
             "server_errors": self.extract_server_startup_errors(console_log),
             "project_path": self._codebase_config.project_path,
             "git_branch": self._codebase_config.git_branch,
+            "git_repository": self._codebase_config.git_repository,
         }
-        if github_repository := getattr(self._codebase_config, "github_repository", None):
-            payload["github_repository"] = github_repository
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     def extract_jenkins_build_errors(self, console_log: str, max_lines: int = 60) -> str:

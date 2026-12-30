@@ -12,7 +12,7 @@ from app.lark.model import (
     SendAlarmCardPayload,
     UpdateAlarmCardPayload,
 )
-from app.lark.users import resolve_commit_open_id, resolve_open_id
+from app.lark.users import resolve_open_id
 from app.model import JenkinsBuildEvent
 from app.tools import collect_build_changes
 
@@ -123,12 +123,8 @@ async def jenkins_start_callback(event: JenkinsBuildEvent) -> None:
                 collect_build_changes, event.codebase_confg, event.build_number, job_name=event.job_name
             )
             commits: dict[str, list[str]] = {}
-            github_repository = getattr(event.codebase_confg, "github_repository", None)
-            for commit_id, detail in build_changes.commits.items():
-                if github_repository:
-                    open_id = await asyncio.to_thread(resolve_commit_open_id, github_repository, commit_id)
-                else:
-                    open_id = await asyncio.to_thread(resolve_open_id, email=detail["email"], name=detail["name"])
+            for commit_id in build_changes.commits:
+                open_id = await asyncio.to_thread(resolve_open_id, event.codebase_confg.git_repository, commit_id)
                 if open_id:
                     commits.setdefault(open_id, []).append(commit_id)
 

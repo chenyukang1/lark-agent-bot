@@ -38,8 +38,7 @@ git提交范围为 {commit_range},
 {metadata_format}
 """
 
-LEGACY_METADATA = '$$METADATA:{"email": "相关 Git 作者邮箱", "name": "相关 Git 作者姓名"}$$'
-GITHUB_METADATA = '$$METADATA:{"commit_sha": "从本次 changeSet 复制的完整提交 SHA"}$$'
+METADATA = '$$METADATA:{"commit_sha": "从本次 changeSet 复制的完整提交 SHA"}$$'
 METADATA_TAG = re.compile(r"\$\$METADATA:([^\r\n]*?)\$\$")
 
 SYSTEM_PROMPT = """
@@ -61,7 +60,7 @@ class CodebaseAgent:
     def __init__(self) -> None:
         self._sub_agent = SubAgentFactory.get_sub_agent()
 
-    async def codebase_analysis(self, payload: str) -> str | GitHubBuildReport:
+    async def codebase_analysis(self, payload: str) -> GitHubBuildReport:
         """
         分析指定 Jenkins Job 的代码库。
         :param jenkins_job_name: Jenkins Job 名称
@@ -73,7 +72,6 @@ class CodebaseAgent:
         repo = GitRepository(payload["project_path"], timeout=60)
         await asyncio.to_thread(repo.fetch)
 
-        github_repository = payload.get("github_repository")
         commits = payload.get("commits", [])
         prompt = ANALYSIS_PROMPT.format(
             jenkins_job_name=payload["jenkins_job_name"],
@@ -84,7 +82,7 @@ class CodebaseAgent:
             commits=json.dumps(commits, ensure_ascii=False),
             build_errors=payload["build_errors"],
             server_errors=payload["server_errors"],
-            metadata_format=GITHUB_METADATA if github_repository else LEGACY_METADATA,
+            metadata_format=payload["git_repository"],
         )
 
         content = await self._sub_agent.run(
@@ -94,8 +92,6 @@ class CodebaseAgent:
         report_start = content.find("## 🚨 Jenkins构建信息")
         if report_start >= 0:
             content = content[report_start:]
-        if not github_repository:
-            return content
 
         tags = list(METADATA_TAG.finditer(content))
         report = METADATA_TAG.sub("", content).strip()
@@ -109,5 +105,5 @@ class CodebaseAgent:
         change_set_shas = {item["id"].lower() for item in commits}
         if not isinstance(sha, str) or sha.lower() not in change_set_shas:
             return GitHubBuildReport(report)
-        open_id = await asyncio.to_thread(resolve_commit_open_id, github_repository, sha.lower())
+        open_id = await asyncio.to_thread(resolve_commit_open_id, payload["git_repository"], sha.lower())
         return GitHubBuildReport(report, open_id)
