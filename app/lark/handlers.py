@@ -19,7 +19,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 
 from app.agents import devopsAgentV2
 from app.agents.devops.router import DevopsRouterDecision
-from app.agents.devops.v2.specialists.codebase import GitHubBuildReport
+from app.agents.devops.v2.agent import AgentOutput
 from app.lark.model import (
     SendAlarmCardPayload,
     SendMessagePayload,
@@ -407,7 +407,7 @@ def handle_agent_output(
     card_message_id: str,
     receive_id_type: str,
     receive_id: str,
-    agent_output: tuple[DevopsRouterDecision, str | GitHubBuildReport],
+    agent_output: AgentOutput,
     *,
     source_build_number: int | None = None,
 ) -> None:
@@ -450,12 +450,13 @@ def handle_agent_output(
 
 
 def parse_agent_output(
-    agent_output: tuple[DevopsRouterDecision, GitHubBuildReport],
+    agent_output: AgentOutput,
 ) -> AgentOutputResult:
-    decision, content = agent_output
-    open_id = content.author_open_id or None
+    decision, content = agent_output[:2]
+    open_id = agent_output[2] if len(agent_output) == 3 else None
     notification = _mention_notification(f'<at user_id="{open_id}"></at>') if open_id else None
-    return AgentOutputResult(open_id, decision, notification, content.content, "success")
+    failed = decision.intent == "package" and content.startswith("触发 Jenkins 打包失败")
+    return AgentOutputResult(open_id, decision, notification, content, "failed" if failed else "success")
 
 
 def _mention_notification(feishu_at_tag: str) -> str:
