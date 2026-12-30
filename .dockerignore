@@ -4,6 +4,7 @@ __pycache__
 .git
 .env
 logs
+data
 .vscode
 config.yaml
 docker-compose.yml

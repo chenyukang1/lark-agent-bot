@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from functools import lru_cache
@@ -8,6 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
 _DEFAULT_PATH = Path(__file__).resolve().parent.parent / "config.yaml"
 _ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+logger = logging.getLogger(__name__)
 
 
 class JenkinsCredentials(BaseModel):
@@ -24,7 +28,6 @@ class JenkinsJobConfig(BaseModel):
 
 
 class CodebaseConfig(BaseModel):
-    alias: str = Field(description="别名")
     project_path: str = Field(description="本地 Git 项目路径")
     git_branch: str = Field(description="Git 分支名称")
     semantics_hit_rule: str = Field(description="语义命中规则，用于判断用户输入是否命中该配置")
