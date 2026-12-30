@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app.agents.devops.router import DevopsRouterDecision
-from app.agents.devops.v2.specialists.codebase import CodebaseAgent
+from app.agents.devops.v2.query import CodebaseAgent
 from app.lark.handlers import parse_agent_output
 
 
@@ -47,9 +47,7 @@ class CodebaseOutputTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(preamble=preamble):
                 self.agent._sub_agent.run.return_value = preamble + self.report
-                self.assertEqual(
-                    await self.agent.codebase_analysis(self.payload), self.report
-                )
+                self.assertEqual(await self.agent.codebase_analysis(self.payload), self.report)
 
     async def test_preserves_report_without_preamble(self):
         self.agent._sub_agent.run.return_value = self.report
@@ -62,9 +60,7 @@ class CodebaseOutputTest(unittest.IsolatedAsyncioTestCase):
         for content in ("无法完成分析，请检查仓库权限。", ""):
             with self.subTest(content=content):
                 self.agent._sub_agent.run.return_value = content
-                self.assertEqual(
-                    await self.agent.codebase_analysis(self.payload), content
-                )
+                self.assertEqual(await self.agent.codebase_analysis(self.payload), content)
 
     async def test_github_notification_uses_resolved_change_set_author(self):
         sha = "a" * 40
