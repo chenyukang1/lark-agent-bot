@@ -6,7 +6,6 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 
-from app.config import CodebaseConfig
 from app.tools.git import GitRepository
 
 QA_SYSTEM_PROMPT = """
@@ -26,20 +25,6 @@ QA_SYSTEM_PROMPT = """
 你的语气应该既专业严谨，又耐心友好。多使用“建议您...”、“通常的做法是...”等引导性词汇。
 """
 
-CODE_QA_SYSTEM_PROMPT = """
-你是一个资深的代码库问答专家。你的任务是阅读指定项目的源码，回答用户关于代码实现、调用关系、接口位置、配置含义和修改建议的问题。
-
-# 工作方式
-1. 先使用 Read、Glob、Grep 等工具查看实际源码，再给出结论，不要凭经验猜测项目实现。
-2. 回答时引用关键文件路径和行号，例如 `src/main/java/com/example/Foo.java:42`。
-3. 如果代码中找不到依据，明确说明“在当前代码库中未找到相关实现”，不要编造文件、函数或行为。
-4. 这是只读问答：不要修改代码、不要执行构建、不要触发 Jenkins。
-5. 使用中文回答；代码片段使用 Markdown 代码块包裹，并简要说明关键参数或调用链。
-
-# 边界
-- 只回答与当前项目代码相关的问题。
-- 如果用户的问题需要构建日志或 Jenkins 信息才能判断，说明需要改用构建故障排查，而不是猜测原因。
-"""
 
 IMAGE_ANALYSIS_PROMPT = """
 请仔细分析这张图片，提取其中与 Jenkins 构建失败、服务器报错、代码编译/测试失败相关的所有信息。
@@ -94,50 +79,11 @@ BUILD_SYSTEM_PROMPT = """
 _sessions: dict[str, str] = {}
 
 
-async def _query(
-    prompt: str | AsyncIterable[dict[str, Any]],
-    options: ClaudeAgentOptions,
-    *,
-    thread_id: str | None = None,
-) -> str:
-    if thread_id is not None:
-        options.resume = _sessions.get(thread_id)
-
-    content = ""
-    async for message in query(prompt=prompt, options=options):
-        if isinstance(message, ResultMessage):
-            if message.is_error:
-                raise RuntimeError(message.result or message.subtype)
-            if thread_id is not None:
-                _sessions[thread_id] = message.session_id
-            content = message.result or ""
-    return content
-
-
 async def general_qa(user_input: str, thread_id: str) -> str:
     return await _query(
         user_input,
         ClaudeAgentOptions(system_prompt=QA_SYSTEM_PROMPT, tools=[], permission_mode="dontAsk"),
         thread_id=thread_id,
-    )
-
-
-async def code_qa(user_input: str, config: CodebaseConfig) -> str:
-    prompt = f"""项目别名：{config.alias}
-默认分支：{config.git_branch}
-用户问题：{user_input}
-
-请先检索并阅读相关代码，再回答问题。"""
-    tools = ["Read", "Glob", "Grep"]
-    return await _query(
-        prompt,
-        ClaudeAgentOptions(
-            cwd=config.project_path,
-            system_prompt=CODE_QA_SYSTEM_PROMPT,
-            tools=tools,
-            allowed_tools=tools,
-            permission_mode="dontAsk",
-        ),
     )
 
 
@@ -191,6 +137,26 @@ async def analyze_image_content(image_bytes: bytes) -> str:
         }
 
     return await _query(image_prompt(), ClaudeAgentOptions(tools=[], permission_mode="dontAsk"))
+
+
+async def _query(
+    prompt: str | AsyncIterable[dict[str, Any]],
+    options: ClaudeAgentOptions,
+    *,
+    thread_id: str | None = None,
+) -> str:
+    if thread_id is not None:
+        options.resume = _sessions.get(thread_id)
+
+    content = ""
+    async for message in query(prompt=prompt, options=options):
+        if isinstance(message, ResultMessage):
+            if message.is_error:
+                raise RuntimeError(message.result or message.subtype)
+            if thread_id is not None:
+                _sessions[thread_id] = message.session_id
+            content = message.result or ""
+    return content
 
 
 def _guess_mime_type(image_bytes: bytes) -> str:
