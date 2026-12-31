@@ -12,7 +12,7 @@ from app.tools.git import GitRepository
 class BuildStartCommitsTest(unittest.IsolatedAsyncioTestCase):
     async def test_passes_only_jenkins_commits_grouped_by_recipient(self):
         event = SimpleNamespace(
-            job_name="staging-job", codebase_confg=SimpleNamespace(alias="stage", github_repository=None), build_number=42
+            job_name="staging-job", codebase_confg=SimpleNamespace(alias="stage"), build_number=42
         )
         commits = {
             "a" * 40: {"name": "Alice", "email": "alice@example.com"},
@@ -33,7 +33,7 @@ class BuildStartCommitsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_change_set_skips_review(self):
         event = SimpleNamespace(
-            job_name="staging-job", codebase_confg=SimpleNamespace(alias="stage", github_repository=None), build_number=43
+            job_name="staging-job", codebase_confg=SimpleNamespace(alias="stage"), build_number=43
         )
         review = AsyncMock()
         agent = SimpleNamespace(review_code=review, send_ddl_notice=AsyncMock())
@@ -46,7 +46,7 @@ class BuildStartCommitsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_github_groups_different_emails_for_same_author_and_skips_unmapped(self):
         event = SimpleNamespace(
-            job_name="staging-job", codebase_confg=SimpleNamespace(alias="stage", github_repository="org/repo"),
+            job_name="staging-job", codebase_confg=SimpleNamespace(alias="stage"),
             build_number=44,
         )
         first, second, unknown = "a" * 40, "b" * 40, "c" * 40
@@ -58,16 +58,14 @@ class BuildStartCommitsTest(unittest.IsolatedAsyncioTestCase):
         review = AsyncMock(return_value={})
         agent = SimpleNamespace(review_code=review, send_ddl_notice=AsyncMock())
         with (
-            patch.object(callback, "collect_build_changes", return_value=BuildChanges(commits, "")),
-            patch.object(callback, "resolve_commit_open_id", side_effect=["ou_alice", "ou_alice", ""]) as resolve,
-            patch.object(callback, "resolve_open_id") as legacy,
+            patch.object(callback, "collect_build_changes", return_value=BuildChanges(commits, "", "org/repo")),
+            patch.object(callback, "resolve_open_id", side_effect=["ou_alice", "ou_alice", ""]) as resolve,
             patch.object(callback, "ddl_notice_agent", agent),
         ):
             await callback.jenkins_start_callback(event)
         self.assertEqual([call.args for call in resolve.call_args_list], [
             ("org/repo", first), ("org/repo", second), ("org/repo", unknown),
         ])
-        legacy.assert_not_called()
         review.assert_awaited_once_with(event, {"ou_alice": [first, second]})
 
     def tearDown(self):
@@ -96,6 +94,16 @@ class BuildChangeCollectionTest(unittest.TestCase):
             ["git", *args], cwd=self.path,
             check=True, capture_output=True, text=True,
         ).stdout.strip()
+
+    def test_repository_is_derived_from_origin(self):
+        repo = GitRepository(self.path)
+        self.assertEqual(repo.github_repository(), "")
+        self.git("remote", "add", "origin", "git@github.com:org/repo.git")
+        self.assertEqual(repo.github_repository(), "org/repo")
+        self.git("remote", "set-url", "origin", "https://github.com/org/repo")
+        self.assertEqual(repo.github_repository(), "org/repo")
+        self.git("remote", "set-url", "origin", "https://other.example/org/repo.git")
+        self.assertEqual(repo.github_repository(), "")
 
     def test_collects_only_requested_commits_without_changing_checkout(self):
         head = self.git("rev-parse", "HEAD")

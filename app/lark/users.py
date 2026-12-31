@@ -12,6 +12,8 @@ logger = logging.getLogger(__name__)
 
 def resolve_open_id(repository: str, commit_sha: str) -> str:
     """Resolve an exact GitHub commit to Feishu open id."""
+    if not repository:
+        return ""
     mapping = {str(key).strip(): value.strip() for key, value in get_config().lark.user.items() if value.strip()}
     if not mapping:
         return ""

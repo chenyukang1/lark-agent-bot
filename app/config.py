@@ -22,16 +22,34 @@ class JenkinsCredentials(BaseModel):
     token: str = Field(description="Jenkins Token", repr=False)
 
 
+class JenkinsConfig(JenkinsCredentials):
+    env: str = Field(min_length=1)
+
+
 class JenkinsJobConfig(BaseModel):
-    env: str = Field(description="Jenkins Credential")
-    codebase: str = Field(description="Codebase Alias")
+    name: str = Field(min_length=1)
+    env: str = Field(min_length=1)
+    project: str = Field(min_length=1)
+    git_branch: str = Field(min_length=1)
+
+    @property
+    def key(self) -> str:
+        return f"{self.env}:{self.name}"
+
+
+class ProjectConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    semantics_hit_rule: str
 
 
 class CodebaseConfig(BaseModel):
-    git_branch: str = Field(description="Git 分支名称")
-    git_repository: str = Field(description="Git 仓库")
-    project_path: str = Field(description="本地 Git 项目路径")
-    semantics_hit_rule: str = Field(description="语义命中规则，用于判断用户输入是否命中该配置")
+    alias: str
+    project_path: str
+    semantics_hit_rule: str
+    git_branch: str = "HEAD"
 
 
 class LarkConfig(BaseModel):
@@ -60,11 +78,49 @@ class AgentConfig(BaseModel):
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    jenkins: dict[str, JenkinsCredentials]
-    jenkins_job: dict[str, JenkinsJobConfig]
-    codebase: dict[str, CodebaseConfig]
+    jenkins: list[JenkinsConfig]
+    jenkins_job: list[JenkinsJobConfig]
+    project: list[ProjectConfig]
     lark: LarkConfig = Field(default_factory=LarkConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
+
+    @property
+    def codebase(self) -> dict[str, CodebaseConfig]:
+        return {
+            project.name: CodebaseConfig(
+                alias=project.name, project_path=project.path, semantics_hit_rule=project.semantics_hit_rule
+            )
+            for project in self.project
+        }
+
+    def account(self, env: str) -> JenkinsConfig:
+        for account in self.jenkins:
+            if account.env == env:
+                return account
+        raise ValueError(f"Jenkins 环境不存在: {env}")
+
+    def resolve_job(self, alias: str, build_url: str = "") -> JenkinsJobConfig:
+        matches = [job for job in self.jenkins_job if job.key == alias]
+        if not matches:
+            matches = [job for job in self.jenkins_job if job.name == alias]
+        if not matches:
+            matches = [job for job in self.jenkins_job if job.project == alias]
+        if len(matches) > 1 and build_url:
+            matches = [
+                job for job in matches
+                if build_url.startswith(self.account(job.env).url.rstrip("/") + "/")
+            ]
+        if len(matches) != 1:
+            choices = "、".join(job.key for job in matches)
+            hint = f"，请指定其中一个任务：{choices}" if choices else ""
+            raise ValueError(f"Jenkins Job 配置不存在或不唯一: {alias}{hint}")
+        return matches[0]
+
+    def job_project(self, job: JenkinsJobConfig) -> CodebaseConfig:
+        project = self.codebase.get(job.project)
+        if project is None:
+            raise ValueError(f"Jenkins Job {job.key} 引用了不存在的项目: {job.project}")
+        return project.model_copy(update={"git_branch": job.git_branch})
 
 
 @lru_cache(maxsize=1)
@@ -97,18 +153,26 @@ def init_config() -> None:
     """Load configuration and validate Jenkins Job references at startup."""
     config = get_config()
     errors = []
-    for name, job in config.jenkins_job.items():
-        if job.env not in config.jenkins:
-            errors.append(f"jenkins_job.{name}.env 引用了不存在的 Jenkins 账号")
-        if job.codebase not in config.codebase:
-            errors.append(f"jenkins_job.{name}.codebase 引用了不存在的代码库")
+    for field, keys in (
+        ("jenkins.env", [account.env for account in config.jenkins]),
+        ("project.name", [project.name for project in config.project]),
+        ("jenkins_job", [job.key for job in config.jenkins_job]),
+    ):
+        if len(set(keys)) != len(keys):
+            errors.append(f"{field} 存在重复配置")
+    environments = {account.env for account in config.jenkins}
+    projects = config.codebase
+    for index, job in enumerate(config.jenkins_job):
+        if job.env not in environments:
+            errors.append(f"jenkins_job.{index}.env 引用了不存在的 Jenkins 账号")
+        if job.project not in projects:
+            errors.append(f"jenkins_job.{index}.project 引用了不存在的项目")
     if errors:
         raise ValueError("；".join(errors))
 
 
-@lru_cache
 def get_jenkins_config(env: str) -> JenkinsCredentials:
-    return get_config().jenkins[env]
+    return get_config().account(env)
 
 
 def _expand_environment(value: object, location: tuple[str, ...] = ()) -> object:
@@ -126,19 +190,17 @@ def _expand_environment(value: object, location: tuple[str, ...] = ()) -> object
 
 
 def get_semantics_hit_rule_prompt() -> str:
-    prompt = ""
-    for codebase_config in get_config().codebases:
-        prompt += f"如果用户输入 {codebase_config.semantics_hit_rule}，则输出 {codebase_config.alias}\n"
-    prompt += "如果用户输入不命中任何语义命中规则，则输出空字符串"
-    return prompt
+    config = get_config()
+    rules = [
+        f"如果用户输入 {project.semantics_hit_rule}，则输出 {project.name}"
+        for project in config.project
+    ]
+    rules.append("对于打包或构建排查，用户明确指定环境和项目或任务时，输出对应的环境:任务名。未指定环境时不要猜测。")
+    rules.extend(f"{job.project}，环境 {job.env}，分支 {job.git_branch}：{job.key}" for job in config.jenkins_job)
+    rules.append("如果用户输入不命中任何语义命中规则，则输出空字符串")
+    return "\n".join(rules)
 
 
 def get_codebase_config(job_name: str) -> CodebaseConfig:
     config = get_config()
-    job_configs = config.jenkins_job
-    if job_name in job_configs:
-        return config.codebase[job_configs[job_name].codebase]
-    matches = [c for c in job_configs if c == job_name]
-    if len(matches) != 1:
-        raise ValueError(f"Jenkins Job 配置不存在或不唯一: {job_name}")
-    return config.codebase[job_configs[matches[0]]]
+    return config.job_project(config.resolve_job(job_name))

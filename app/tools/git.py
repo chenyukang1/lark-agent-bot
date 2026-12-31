@@ -1,5 +1,6 @@
 """Git operations independent of application settings and agent frameworks."""
 
+import re
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -34,6 +35,18 @@ class GitRepository:
 
     def output(self, *args: str) -> str:
         return self.run(args).stdout
+
+    def github_repository(self) -> str:
+        """Return owner/repo without exposing credentials embedded in origin."""
+        try:
+            url = self.output("remote", "get-url", "origin").strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        match = re.fullmatch(
+            r"(?:(?:https?|ssh|git)://(?:[^/]*@)?github\.com(?::\d+)?/|git@github\.com:)"
+            r"([\w.-]+/[\w.-]+)/?", url, re.IGNORECASE,
+        )
+        return match[1].removesuffix(".git") if match else ""
 
     def fetch(self, remote: str = "origin") -> str:
         return self.output("fetch", remote)

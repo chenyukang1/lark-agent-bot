@@ -11,7 +11,6 @@ from fastapi.responses import JSONResponse
 from app.config import get_config
 from app.lark.callback import jenkins_failure_callback, jenkins_start_callback
 from app.model import JenkinsBuildEvent, WebhookPayload
-from app.tools.jenkins import resolve_job_name
 
 
 @asynccontextmanager
@@ -40,11 +39,10 @@ async def health() -> dict[str, str]:
 def _configured_build_event(payload: WebhookPayload) -> JenkinsBuildEvent:
     config = get_config()
     try:
-        job_name = resolve_job_name(config, payload.job_name)
-        job = config.jenkins_job[job_name]
-        if job.env not in config.jenkins:
-            raise ValueError(f"Jenkins Job {job_name!r} 引用了不存在的账号: {job.env}")
-        codebase = config.codebase[job.codebase]
+        job = config.resolve_job(payload.job_name, payload.build_url)
+        config.account(job.env)
+        codebase = config.job_project(job)
+        job_name = job.key if sum(item.name == job.name for item in config.jenkins_job) > 1 else job.name
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JenkinsBuildEvent(

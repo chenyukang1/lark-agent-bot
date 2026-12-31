@@ -13,31 +13,29 @@ lark:
     "12345678": "ou_example_github_author"
 
 jenkins:
-  test:
+  - env: test
     url: https://test-jenkins.example.com
     user: lark-bot
     token: "${JENKINS_TEST_TOKEN}"
-  stage:
+  - env: stage
     url: https://stage-jenkins.example.com
     user: lark-bot
     token: "${JENKINS_STAGE_TOKEN}"
 
 jenkins_job:
-  lark-bot-job:
+  - name: example-project-devops
     env: test
-    codebase: lark-bot
+    project: lark-bot
+    git_branch: test
+  - name: example-project-devops
+    env: stage
+    project: lark-bot
+    git_branch: stage
 
-codebase:
-  lark-bot:
-    git_branch: main
-    git_repository: organizations/repo1
-    project_path: /path/to/project_1
-    semantics_hit_rule: semantics_hit_rule_1
-  project_2:
-    git_branch: develop
-    git_repository: organizations/repo2
-    project_path: /path/to/project_2
-    semantics_hit_rule: semantics_hit_rule_2
+project:
+  - name: lark-bot
+    path: /path/to/lark-bot
+    semantics_hit_rule: semantics_hit_rule_to_lark_bot
 
 agent:
   sub_agent: claude

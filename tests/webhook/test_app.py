@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-from app.config import CodebaseConfig, Config, JenkinsCredentials, JenkinsJobConfig, LarkConfig
+from app.config import Config, JenkinsConfig, JenkinsJobConfig, LarkConfig, ProjectConfig
 from app.webhook import app as webhook
 
 
@@ -17,10 +17,9 @@ class WebhookTest(unittest.TestCase):
             "phase": "CHECKOUT_COMPLETED",
         }
         config = Config(
-            jenkins={"test": JenkinsCredentials(url="https://example.com", user="bot", token="token")},
-            jenkins_job={"staging-job": JenkinsJobConfig(env="test", codebase="stage")},
-            codebase={"stage": CodebaseConfig(alias="stage", project_path="/tmp/stage",
-                                             git_branch="main", semantics_hit_rule="stage")},
+            jenkins=[JenkinsConfig(env="test", url="https://example.com", user="bot", token="token")],
+            jenkins_job=[JenkinsJobConfig(name="staging-job", env="test", project="stage", git_branch="main")],
+            project=[ProjectConfig(name="stage", path="/tmp/stage", semantics_hit_rule="stage")],
             lark=LarkConfig(notify_chat_id="oc_test"),
         )
         self.enterContext(patch.object(webhook, "get_config", return_value=config))

@@ -14,12 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 def resolve_job_name(config: Config, alias: str) -> str:
-    if alias in config.jenkins_job:
-        return alias
-    matches = [name for name, job in config.jenkins_job.items() if job.codebase == alias]
-    if len(matches) != 1:
-        raise ValueError(f"Jenkins Job 配置不存在或不唯一: {alias}")
-    return matches[0]
+    return config.resolve_job(alias).name
 
 
 class JenkinsClientPool:
@@ -29,24 +24,13 @@ class JenkinsClientPool:
 
     def get_jenkins_client(self, alias: str) -> JenkinsClient:
         config = get_config()
-        job_name = resolve_job_name(config, alias)
-        client = self._pool.get(job_name)
-        if client is not None:
-            return client
-
+        job = config.resolve_job(alias)
         with self._lock:
-            client = self._pool.get(job_name)
-            if client is None:
-                job = config.jenkins_job[job_name]
-                try:
-                    project = config.codebase[job.codebase]
-                    credentials = config.jenkins[job.env]
-                except KeyError as exc:
-                    raise ValueError(f"Jenkins Job {job_name!r} 引用了不存在的配置: {exc}") from exc
-                client = JenkinsClient(project, job_name=job_name, credentials=credentials)
-                self._pool[job_name] = client
-
-        return client
+            if job.key not in self._pool:
+                self._pool[job.key] = JenkinsClient(
+                    config.job_project(job), job_name=job.name, credentials=config.account(job.env)
+                )
+            return self._pool[job.key]
 
 
 class JenkinsClient:
@@ -181,7 +165,6 @@ class JenkinsClient:
             "server_errors": self.extract_server_startup_errors(console_log),
             "project_path": self._codebase_config.project_path,
             "git_branch": self._codebase_config.git_branch,
-            "git_repository": self._codebase_config.git_repository,
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
 

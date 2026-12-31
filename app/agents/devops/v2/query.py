@@ -6,6 +6,7 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 
+from app.config import CodebaseConfig
 from app.tools.git import GitRepository
 
 QA_SYSTEM_PROMPT = """
@@ -40,7 +41,7 @@ IMAGE_ANALYSIS_PROMPT = """
 
 ANALYSIS_PROMPT = """
 本次涉及到的信息如下：
-git提交范围为 {commit_range},
+构建分支为 {git_branch}，git提交范围为 {commit_range},
 本次构建的 Jenkins changeSet 提交为 {commits},
 构建错误日志为 {build_errors}\n\n
 服务器启动日志为 {server_errors}\n\n
@@ -87,6 +88,20 @@ async def general_qa(user_input: str, thread_id: str) -> str:
     )
 
 
+async def code_qa(user_input: str, config: CodebaseConfig) -> str:
+    tools = ["Read", "Glob", "Grep"]
+    return await _query(
+        f"项目：{config.alias}\n用户问题：{user_input}",
+        ClaudeAgentOptions(
+            cwd=config.project_path,
+            system_prompt="请只读检索当前项目源码，用中文回答并引用文件路径和行号。证据不足时明确说明。",
+            tools=tools,
+            allowed_tools=tools,
+            permission_mode="dontAsk",
+        ),
+    )
+
+
 async def codebase_analysis(payload: dict) -> str:
     repo = GitRepository(payload["project_path"], timeout=60)
     await asyncio.to_thread(repo.fetch)
@@ -97,6 +112,7 @@ async def codebase_analysis(payload: dict) -> str:
         build_number=payload["build_number"],
         build_url=payload["build_url"],
         duration_ms=payload["duration_ms"],
+        git_branch=payload["git_branch"],
         commit_range=payload["commit_range"],
         commits=json.dumps(commits, ensure_ascii=False),
         build_errors=payload["build_errors"],

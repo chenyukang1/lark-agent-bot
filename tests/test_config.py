@@ -8,7 +8,6 @@ from unittest.mock import patch
 import yaml
 from fastapi.testclient import TestClient
 
-from app.agents.devops.v2.specialists.image import ImageAnalyzeAgent
 from app.agents.devops.v3.agent import DevopsAgentV3
 from app.config import get_config, init_config
 from app.lark.client import LarkClient
@@ -23,10 +22,6 @@ class ConfigFileTest(unittest.TestCase):
         self.root = Path(temporary.name)
         self.path = self.root / "config.yaml"
         self.example = (Path(__file__).resolve().parents[1] / "config.example.yaml").read_text(encoding="utf-8")
-        data = yaml.safe_load(self.example)
-        for alias, project in data["codebase"].items():
-            project["alias"] = alias
-        self.example = yaml.safe_dump(data)
         self.path.write_text(self.example, encoding="utf-8")
         self.enterContext(patch.dict(os.environ, {
             "CONFIG_PATH": str(self.path),
@@ -46,37 +41,37 @@ class ConfigFileTest(unittest.TestCase):
         config = get_config()
         pool = JenkinsClientPool()
         with patch("app.tools.jenkins.jenkins.Jenkins") as sdk:
-            client = pool.get_jenkins_client("lark-bot-job")
-            self.assertIs(pool.get_jenkins_client("lark-bot"), client)
+            client = pool.get_jenkins_client("test:example-project-devops")
+            self.assertIs(pool.get_jenkins_client("test:example-project-devops"), client)
             client.get_build_info(42)
-        account = config.jenkins["test"]
+        account = config.jenkins[0]
         sdk.assert_called_once_with(url=account.url, username=account.user, password=token)
-        sdk.return_value.get_build_info.assert_called_once_with("lark-bot-job", 42)
+        sdk.return_value.get_build_info.assert_called_once_with("example-project-devops", 42)
         self.assertNotIn(token, repr(account))
 
     def test_init_config_reports_missing_job_references(self):
         data = yaml.safe_load(self.example)
-        data["jenkins_job"]["lark-bot-job"]["env"] = "unknown-account"
-        data["jenkins_job"]["other-job"] = {"env": "test", "codebase": "unknown-project"}
+        data["jenkins_job"][0]["env"] = "unknown-account"
+        data["jenkins_job"][1]["project"] = "unknown-project"
         self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
 
         with self.assertRaises(ValueError) as error:
             init_config()
-        self.assertIn("jenkins_job.lark-bot-job.env", str(error.exception))
-        self.assertIn("jenkins_job.other-job.codebase", str(error.exception))
+        self.assertIn("jenkins_job.0.env", str(error.exception))
+        self.assertIn("jenkins_job.1.project", str(error.exception))
         self.assertNotIn(os.environ["JENKINS_TEST_TOKEN"], str(error.exception))
 
     def test_reports_missing_jenkins_token(self):
         del os.environ["JENKINS_TEST_TOKEN"]
-        with self.assertRaisesRegex(ValueError, r"jenkins\.test\.token.*JENKINS_TEST_TOKEN"):
+        with self.assertRaisesRegex(ValueError, r"jenkins\.0\.token.*JENKINS_TEST_TOKEN"):
             get_config()
 
     def test_invalid_jenkins_token_does_not_appear_in_startup_traceback(self):
         data = yaml.safe_load(self.example)
-        data["jenkins"]["test"]["token"] = ["${JENKINS_TEST_TOKEN}"]
+        data["jenkins"][0]["token"] = ["${JENKINS_TEST_TOKEN}"]
         self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
 
-        with self.assertRaisesRegex(ValueError, r"jenkins\.test\.token"):
+        with self.assertRaisesRegex(ValueError, r"jenkins\.0\.token"):
             try:
                 get_config()
             except ValueError:
@@ -86,8 +81,8 @@ class ConfigFileTest(unittest.TestCase):
     def test_expands_environment_references_in_yaml_values(self):
         data = yaml.safe_load(self.example)
         data["agent"]["dashscope_api_host"] = "${CONFIG_TEST_API_HOST}"
-        data["codebase"]["lark-bot"]["semantics_hit_rule"] = "${CONFIG_TEST_RULE}"
-        data["codebase"]["project_2"]["semantics_hit_rule"] = "literal ${UNDEFINED}"
+        data["project"][0]["semantics_hit_rule"] = "${CONFIG_TEST_RULE}"
+        data["project"].append(dict(name="project_2", path="/tmp/other", semantics_hit_rule="literal ${UNDEFINED}"))
         data["lark"]["user"]["${UNDEFINED}"] = "${CONFIG_TEST_USER}"
         self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
         os.environ.update(
@@ -106,10 +101,10 @@ class ConfigFileTest(unittest.TestCase):
 
     def test_missing_environment_reference_names_the_config_field(self):
         data = yaml.safe_load(self.example)
-        data["codebase"]["lark-bot"]["project_path"] = "${MISSING_PROJECT_PATH}"
+        data["project"][0]["path"] = "${MISSING_PROJECT_PATH}"
         self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
 
-        with self.assertRaisesRegex(ValueError, r"codebase\.lark-bot\.project_path.*MISSING_PROJECT_PATH"):
+        with self.assertRaisesRegex(ValueError, r"project\.0\.path.*MISSING_PROJECT_PATH"):
             get_config()
 
     def test_webhook_lifespan_uses_existing_environment(self):
@@ -131,12 +126,8 @@ class ConfigFileTest(unittest.TestCase):
             DASHSCOPE_VISION_MODEL="legacy-model",
             SUB_AGENT="cursor",
         )
-        with (
-            patch("app.lark.client.lark.Client.builder") as lark_builder,
-            patch("app.agents.devops.v2.specialists.image.ChatOpenAI") as image_model,
-        ):
+        with patch("app.lark.client.lark.Client.builder") as lark_builder:
             lark_client = LarkClient()
-            ImageAnalyzeAgent()
             config = get_config()
         self.assertEqual(lark_client.app_id, "your_app_id")
         self.assertEqual(lark_client.ddl_notice_card_id, "your_ddl_notice_card_id")
@@ -146,12 +137,34 @@ class ConfigFileTest(unittest.TestCase):
         self.assertEqual(config.lark.notify_chat_id, "your_notify_chat_id")
         self.assertEqual(config.lark.notify_department_id, "your_notify_department_id")
         self.assertEqual(config.agent.sub_agent, "claude")
-        image_model.assert_called_once_with(
-            api_key="fixture-dashscope-key",
-            base_url="https://dashscope.example.com/v1",
-            model="qwen-vl-max",
-            temperature=0.0,
-        )
+        self.assertEqual(config.agent.dashscope_api_key, "fixture-dashscope-key")
+        self.assertEqual(config.agent.dashscope_api_host, "https://dashscope.example.com/v1")
+        self.assertEqual(config.agent.dashscope_vision_model, "qwen-vl-max")
+
+    def test_same_job_name_is_isolated_by_environment(self):
+        config = get_config()
+        pool = JenkinsClientPool()
+        with patch("app.tools.jenkins.jenkins.Jenkins") as sdk:
+            for alias in ("lark-bot", "example-project-devops"):
+                with self.assertRaisesRegex(ValueError, "不唯一"):
+                    pool.get_jenkins_client(alias)
+            sdk.assert_not_called()
+            test = pool.get_jenkins_client("test:example-project-devops")
+            stage = pool.get_jenkins_client("stage:example-project-devops")
+            self.assertIsNot(test, stage)
+            self.assertEqual(stage._codebase_config.git_branch, "stage")
+            self.assertEqual(test._codebase_config.git_branch, "test")
+            self.assertEqual(sdk.call_args.kwargs["url"], config.jenkins[1].url)
+
+    def test_duplicate_keys_are_rejected(self):
+        for field in ("project", "jenkins", "jenkins_job"):
+            with self.subTest(field=field):
+                get_config.cache_clear()
+                data = yaml.safe_load(self.example)
+                data[field].append(data[field][0].copy())
+                self.path.write_text(yaml.safe_dump(data), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "重复"):
+                    init_config()
 
     def test_yaml_without_optional_lark_and_agent_sections_uses_defaults(self):
         data = yaml.safe_load(self.example)

@@ -124,7 +124,7 @@ async def jenkins_start_callback(event: JenkinsBuildEvent) -> None:
             )
             commits: dict[str, list[str]] = {}
             for commit_id in build_changes.commits:
-                open_id = await asyncio.to_thread(resolve_open_id, event.codebase_confg.git_repository, commit_id)
+                open_id = await asyncio.to_thread(resolve_open_id, build_changes.repository, commit_id)
                 if open_id:
                     commits.setdefault(open_id, []).append(commit_id)
 

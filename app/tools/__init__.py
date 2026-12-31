@@ -15,6 +15,7 @@ MAX_DIFF_CHARS = 100_000
 class BuildChanges:
     commits: dict[str, dict]
     patches: str
+    repository: str = ""
 
 
 def collect_build_changes(config: CodebaseConfig, build_number: int, *, job_name: str | None = None) -> BuildChanges:
@@ -60,4 +61,4 @@ def collect_build_changes(config: CodebaseConfig, build_number: int, *, job_name
             raise ValueError(
                 "构建 diff 超过分析上限，需人工检查 SQL；未截断后交给模型判断"
             )
-    return BuildChanges(commits=commits, patches="\n\n".join(patches))
+    return BuildChanges(commits=commits, patches="\n\n".join(patches), repository=repo.github_repository() if commits else "")
