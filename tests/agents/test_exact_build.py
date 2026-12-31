@@ -28,7 +28,7 @@ class ExactBuildTest(unittest.IsolatedAsyncioTestCase):
         client.get_latest_failed_build_info.assert_not_called()
         request, prompt = run.await_args.args
         self.assertEqual(prompt, '/devops:jenkins-failure-report {"build_number": 41}')
-        self.assertEqual([t.name for t in request.definitions(allow_build=False)], ["show_commit"])
+        self.assertEqual({t.name for t in request.definitions(allow_build=False)}, {"show_commit", "github_get_commit"})
 
     async def test_jenkins_rejects_non_failed_build(self):
         config = CodebaseConfig(

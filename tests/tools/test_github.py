@@ -1,40 +1,36 @@
-import io
-import json
 import unittest
 from unittest.mock import patch
+
+from github import Github, GithubException
 
 from app.tools.github import get_commit_author_id
 
 
 class GitHubCommitAuthorTest(unittest.TestCase):
-    @patch("app.tools.github.HTTPSConnection")
-    def test_reads_account_id_for_exact_sha(self, connect):
+    def setUp(self):
+        self.request = self.enterContext(patch("github.Requester.Requester.requestJsonAndCheck"))
+
+    def test_reads_account_id_for_exact_sha(self):
         sha = "a" * 40
-        connection = connect.return_value
-        response = io.StringIO(json.dumps({
+        self.request.return_value = ({}, {
             "author": {"id": 1234}, "committer": {"id": 5678},
             "commit": {"author": {"email": "git@example.test"}},
-        }))
-        response.status = 200
-        connection.getresponse.return_value = response
-
-        with patch.dict("os.environ", {"GITHUB_TOKEN": "fake-token"}):
+        })
+        with (
+            patch.dict("os.environ", {"GITHUB_TOKEN": "fake-token"}),
+            patch("app.tools.github.Github", wraps=Github) as client,
+        ):
             self.assertEqual(get_commit_author_id("org/repo", sha), 1234)
 
-        connect.assert_called_once_with("api.github.com", timeout=5)
-        method, path = connection.request.call_args.args
-        self.assertEqual((method, path), ("GET", f"/repos/org/repo/commits/{sha}"))
-        self.assertEqual(connection.request.call_args.kwargs["headers"]["Authorization"], "Bearer fake-token")
+        self.assertEqual(client.call_args.kwargs["auth"].token, "fake-token")
+        self.assertEqual(client.call_args.kwargs["timeout"], 5)
+        self.assertEqual(self.request.call_args.args, ("GET", f"/repos/org/repo/commits/{sha}"))
 
-    @patch("app.tools.github.HTTPSConnection")
-    def test_unlinked_author_does_not_use_committer(self, connect):
-        response = io.StringIO('{"author": null, "committer": {"id": 5678}}')
-        response.status = 200
-        connect.return_value.getresponse.return_value = response
-
+    def test_unlinked_author_does_not_use_committer(self):
+        self.request.return_value = ({}, {"author": None, "committer": {"id": 5678}})
         self.assertIsNone(get_commit_author_id("org/repo", "a" * 40))
 
-    @patch("app.tools.github.HTTPSConnection")
-    def test_failed_lookup_returns_no_author(self, connect):
-        connect.return_value.getresponse.return_value.status = 403
-        self.assertIsNone(get_commit_author_id("org/repo", "a" * 40))
+    def test_failed_lookup_returns_no_author(self):
+        self.request.side_effect = GithubException(403, {}, {})
+        with self.assertLogs("app.tools.github", level="ERROR"):
+            self.assertIsNone(get_commit_author_id("org/repo", "a" * 40))
