@@ -1,91 +1,72 @@
 import json
 import unittest
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import MagicMock, patch
 
-from app.agents.devops.router import DevopsRouterDecision
-from app.agents.devops.v2.query import CodebaseAgent
-from app.lark.handlers import parse_agent_output
+from app.agents.devops.v2.agent import DevopsAgentV2
+from app.config import Config
+from app.lark import handlers
 
 
 class CodebaseOutputTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.agent = CodebaseAgent.__new__(CodebaseAgent)
-        self.agent._sub_agent = SimpleNamespace(run=AsyncMock())
-        self.payload = json.dumps(
-            {
-                "project_path": "/unused",
-                "git_branch": "main",
-                "jenkins_job_name": "test-job",
-                "build_number": 42,
-                "build_url": "https://example.com/42",
-                "duration_ms": 1000,
-                "commit_range": "abc1234..def5678",
-                "build_errors": "build failed",
-                "server_errors": "",
-            }
-        )
-        repository = patch("app.agents.devops.v2.specialists.codebase.GitRepository")
-        repository.start()
-        self.addCleanup(repository.stop)
-        self.report = (
-            "## 🚨 Jenkins构建信息\n"
-            "- **Job / 构建号**：test-job #42\n\n"
-            "## 🔍 代码级根因分析\n编译失败\n\n"
-            "## 🛠️ 建议修复方案\n修复代码\n"
-            '$$METADATA:{"email": "dev@example.com", "name": "Developer"}$$'
-        )
+        config = Config(jenkins=[], project=[], jenkins_job=[])
+        self.enterContext(patch("app.agents.devops.v2.agent.get_config", return_value=config))
+        pool = self.enterContext(patch("app.agents.devops.v2.tools.JENKINS_CLIENT_POOL"))
+        self.client = pool.get_jenkins_client.return_value
+        self.sha = "a" * 40
+        self.client.get_failed_build_info.return_value = json.dumps({
+            "project_path": "/unused", "build_number": 42, "commits": [{"id": self.sha}],
+        })
+        self.repo = self.enterContext(patch("app.agents.devops.v2.tools.GitRepository")).return_value
+        self.repo.commit_author.return_value = ("Developer", "dev@example.com")
+        self.repo.commit_changes.return_value = ("-old\n+new", {"file.py"})
+        self.enterContext(patch("app.agents.devops.v2.agent.GitRepository")).return_value.github_repository.return_value = "org/repo"
+        self.resolve = self.enterContext(patch("app.agents.devops.v2.agent.resolve_open_id", return_value="ou_author"))
+        self.run = self.enterContext(patch("app.agents.devops.v2.agent.query.run"))
+        self.report = "## 🚨 Jenkins构建信息\n编译失败\n## 🔍 代码级根因分析\n## 🛠️ 建议修复方案"
+        self.tag = f'\n$$METADATA:{{"commit_sha": "{self.sha}"}}$$'
 
-    async def test_removes_preamble_before_report(self):
-        for preamble in (
-            (
-                "Based on my extensive investigation, I now have enough information "
-                "to provide my analysis. Here is the final report:\n\n"
-            ),
-            "好的，以下是分析报告：\n\n",
-            "\n\n",
-        ):
-            with self.subTest(preamble=preamble):
-                self.agent._sub_agent.run.return_value = preamble + self.report
-                self.assertEqual(await self.agent.codebase_analysis(self.payload), self.report)
+    async def analyze(self):
+        return await DevopsAgentV2().analyze_failed_build("stage", 42, MagicMock())
 
-    async def test_preserves_report_without_preamble(self):
-        self.agent._sub_agent.run.return_value = self.report
-        self.assertEqual(await self.agent.codebase_analysis(self.payload), self.report)
-        prompt = self.agent._sub_agent.run.call_args.kwargs["prompt"]
-        self.assertIn("test-job #42", prompt)
-        self.assertIn("定位证据", prompt)
-
-    async def test_preserves_output_without_report_header(self):
-        for content in ("无法完成分析，请检查仓库权限。", ""):
+    async def test_removes_preamble_but_preserves_plain_answer(self):
+        for content, expected in (("好的，以下是报告：\n" + self.report, self.report),
+                                  (self.report, self.report), ("无法完成分析", "无法完成分析")):
             with self.subTest(content=content):
-                self.agent._sub_agent.run.return_value = content
-                self.assertEqual(await self.agent.codebase_analysis(self.payload), content)
+                self.run.return_value = content
+                self.assertEqual((await self.analyze()).report_content, expected)
 
-    async def test_github_notification_uses_resolved_change_set_author(self):
-        sha = "a" * 40
-        report = "## 🚨 Jenkins构建信息\n编译失败"
-        payload = json.loads(self.payload)
-        payload.update(github_repository="org/repo", commits=[{"id": sha}])
-        decision = DevopsRouterDecision(intent="troubleshoot", alias="stage")
-        with patch("app.agents.devops.v2.specialists.codebase.resolve_commit_open_id") as resolve:
-            for found_sha, open_id in ((sha, "ou_author"), (sha, ""), ("b" * 40, "")):
-                with self.subTest(found_sha=found_sha, open_id=open_id):
-                    resolve.reset_mock()
-                    resolve.return_value = open_id
-                    self.agent._sub_agent.run.return_value = (
-                        report + '\n$$METADATA:{"commit_sha": "' + found_sha + '"}$$'
-                    )
-                    content = await self.agent.codebase_analysis(json.dumps(payload))
-                    output = parse_agent_output((decision, content))
+    async def test_only_checked_change_set_commit_can_notify(self):
+        async def inspect(request, prompt):
+            denied = await request.show_commit({"sha": "b" * 40})
+            self.assertTrue(denied["is_error"])
+            self.repo.commit_changes.assert_not_called()
+            evidence = await request.show_commit({"sha": self.sha})
+            self.assertIn("Developer", evidence["content"][0]["text"])
+            return self.report + self.tag
 
-                    self.assertEqual(output.report_content, report)
-                    self.assertEqual(output.open_id, open_id or None)
-                    if open_id:
-                        self.assertIn(f'<at user_id="{open_id}">', json.loads(output.notify_content)["text"])
-                    else:
-                        self.assertIsNone(output.notify_content)
-                    if found_sha == sha:
-                        resolve.assert_called_once_with("org/repo", sha)
-                    else:
-                        resolve.assert_not_called()
+        self.run.side_effect = inspect
+        output = await self.analyze()
+        self.assertEqual(output.report_content, self.report)
+        self.resolve.assert_called_once_with("org/repo", self.sha)
+        with patch.object(handlers, "get_lark_client") as lark, patch.dict(handlers.card_states, clear=True):
+            client = lark.return_value
+            client.send_rebuild_card.return_value.data.message_id = "om_rebuild"
+            handlers.handle_agent_output("om_card", "chat_id", "chat", output, source_build_number=42)
+            self.assertIn("ou_author", client.send_message.call_args.args[0].content)
+            self.assertEqual(handlers.card_states["om_rebuild"]["alias"], "stage")
+            self.assertEqual(handlers.card_states["om_rebuild"]["source_build_number"], 42)
+
+    async def test_unverified_or_invalid_metadata_never_notifies(self):
+        for tag in (self.tag, self.tag.replace(self.sha, "b" * 40), self.tag * 2, self.tag + "\ntext", "$$METADATA:bad$$"):
+            with self.subTest(tag=tag):
+                self.run.return_value = self.report + tag
+                output = await self.analyze()
+                self.assertIsNone(output.open_id)
+                self.assertNotIn("METADATA", output.report_content)
+        self.resolve.assert_not_called()
+
+    async def test_no_failed_build_returns_jenkins_message_without_model(self):
+        self.client.get_failed_build_info.return_value = "构建 #42 的状态不是 FAILURE: SUCCESS"
+        self.assertEqual((await self.analyze()).report_content, self.client.get_failed_build_info.return_value)
+        self.run.assert_not_awaited()

@@ -1,9 +1,9 @@
 import json
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from app.agents.devops.v2.agent import DevopsAgentV2
-from app.config import CodebaseConfig, JenkinsCredentials
+from app.config import CodebaseConfig, Config, JenkinsCredentials
 from app.tools.jenkins import JenkinsBuildException, JenkinsClient
 
 
@@ -13,24 +13,22 @@ class GitHubCodebaseConfig(CodebaseConfig):
 
 class ExactBuildTest(unittest.IsolatedAsyncioTestCase):
     async def test_agent_analyzes_requested_build_without_routing(self):
-        agent = DevopsAgentV2.__new__(DevopsAgentV2)
-        agent.codebase_agent = MagicMock()
-        agent.codebase_agent.codebase_analysis = AsyncMock(return_value="report")
-        client = MagicMock()
-        client.get_failed_build_info.return_value = '{"build_number": 41}'
-        progress = MagicMock()
+        config = Config(jenkins=[], project=[], jenkins_job=[])
+        with (
+            patch("app.agents.devops.v2.agent.get_config", return_value=config),
+            patch("app.agents.devops.v2.tools.JENKINS_CLIENT_POOL") as pool,
+            patch("app.agents.devops.v2.agent.query.run", return_value="report") as run,
+        ):
+            client = pool.get_jenkins_client.return_value
+            client.get_failed_build_info.return_value = '{"build_number": 41, "project_path": "/private/repo"}'
+            output = await DevopsAgentV2().analyze_failed_build("stage", 41, MagicMock())
 
-        with patch(
-            "app.agents.devops.v2.agent.JENKINS_CLIENT_POOL"
-        ) as pool:
-            pool.get_jenkins_client.return_value = client
-            decision, report = await agent.analyze_failed_build("stage", 41, progress)
-
-        self.assertEqual((decision.intent, decision.alias, report), ("troubleshoot", "stage", "report"))
+        self.assertEqual((output.report_type, output.alias, output.report_content), ("troubleshoot", "stage", "report"))
         client.get_failed_build_info.assert_called_once_with(41)
-        agent.codebase_agent.codebase_analysis.assert_awaited_once_with(
-            '{"build_number": 41}'
-        )
+        client.get_latest_failed_build_info.assert_not_called()
+        request, prompt = run.await_args.args
+        self.assertEqual(prompt, '/devops:jenkins-failure-report {"build_number": 41}')
+        self.assertEqual([t.name for t in request.definitions(allow_build=False)], ["show_commit"])
 
     async def test_jenkins_rejects_non_failed_build(self):
         config = CodebaseConfig(

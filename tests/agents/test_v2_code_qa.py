@@ -1,93 +1,144 @@
+import json
+import subprocess
+import tempfile
 import unittest
-from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from app.agents.devops.router import DevopsRouterDecision
+from claude_agent_sdk import ResultMessage
+
+from app.agents.devops.v2 import query
 from app.agents.devops.v2.agent import DevopsAgentV2
-from app.config import CodebaseConfig
+from app.agents.devops.v2.tools import REPORT_SKILL
+from app.config import Config
 
 
-def _config(alias: str) -> CodebaseConfig:
-    return CodebaseConfig(
-        alias=alias,
-        project_path=f"/tmp/{alias}",
-        git_branch="main",
-        semantics_hit_rule=alias,
-    )
+class UnifiedChatTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.agent = DevopsAgentV2()
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = Config(
+            jenkins=[],
+            project=[{"name": "api", "path": str(self.repo), "semantics_hit_rule": "接口服务"}],
+            jenkins_job=[{"name": "api-job", "project": "api", "env": "test", "git_branch": "main"}],
+        )
+        self.enterContext(patch("app.agents.devops.v2.agent.get_config", return_value=self.config))
+        self.enterContext(patch.dict(query._sessions, clear=True))
+        self.pool = self.enterContext(patch("app.agents.devops.v2.tools.JENKINS_CLIENT_POOL"))
+        self.client = self.pool.get_jenkins_client.return_value
+        self.server = self.enterContext(patch.object(query, "create_sdk_mcp_server", wraps=query.create_sdk_mcp_server))
+        self.options = []
 
+    async def chat(self, text, action=None, user="user"):
+        async def model(prompt, options):
+            self.options.append(options)
+            tools = {t.name: t.handler for t in self.server.call_args.kwargs["tools"]}
+            if action:
+                await action(prompt, tools, options)
+            yield ResultMessage("success", 1, 1, False, 1, "session", result="answer")
 
-class CodeQaTest(unittest.IsolatedAsyncioTestCase):
-    def _agent(self, decision: DevopsRouterDecision) -> DevopsAgentV2:
-        agent = DevopsAgentV2.__new__(DevopsAgentV2)
-        agent.router = MagicMock()
-        agent.router.route.return_value = decision
-        self.answer = self.enterContext(patch("app.agents.devops.v2.query.code_qa", return_value="answer"))
-        return agent
+        with patch.object(query, "query", model):
+            if isinstance(text, bytes):
+                return await self.agent.handle_image_query("chat", user, text, MagicMock())
+            return await self.agent.handle_user_query("chat", user, text, MagicMock())
 
-    async def test_code_question_uses_requested_codebase(self):
-        config = _config("api")
-        agent = self._agent(DevopsRouterDecision(intent="code_qa", alias="api"))
-        progress = MagicMock()
+    async def test_chat_and_code_share_prompt_and_resume_only_same_user(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        (self.repo / "api.py").write_text("def handler(): pass\n")
+        subprocess.run(["git", "add", "api.py"], cwd=self.repo, check=True)
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "test"], cwd=self.repo, check=True)
 
-        with patch(
-            "app.agents.devops.v2.agent.get_config",
-            return_value=SimpleNamespace(codebase={"api": config}),
-        ):
-            decision, content = await agent.handle_user_query(
-                "chat", "user", "接口在哪实现？", progress
-            )
+        async def search(prompt, tools, options):
+            self.assertEqual(prompt, "接口在哪实现？")
+            version = await tools["resolve_revision"]({"alias": "api"})
+            sha = json.loads(version["content"][0]["text"])["sha"]
+            result = await tools["search_code"]({"alias": "api", "sha": sha, "query": "handler"})
+            self.assertIn("api.py:L1", result["content"][0]["text"])
 
-        self.assertEqual(decision.intent, "code_qa")
-        self.assertEqual(content, "answer")
-        self.answer.assert_awaited_once_with("接口在哪实现？", config)
+        general = await self.chat("什么是 CI？")
+        code = await self.chat("接口在哪实现？", search)
+        await self.chat("你好", user="other")
+        self.assertEqual([o.resume for o in self.options], [None, "session", None])
+        self.assertEqual(len({o.system_prompt for o in self.options}), 1)
+        self.assertIn("接口服务", self.options[0].system_prompt)
+        self.assertNotIn(str(self.repo), self.options[0].system_prompt)
+        self.assertEqual(general.report_type, "general_qa")
+        self.assertEqual((code.report_type, code.alias, code.report_content), ("code_qa", "api", "answer"))
+        self.pool.get_jenkins_client.assert_not_called()
 
-    async def test_code_question_without_alias_uses_only_codebase(self):
-        config = _config("api")
-        agent = self._agent(DevopsRouterDecision(intent="code_qa"))
-        progress = MagicMock()
+    async def test_unknown_project_lists_configured_choices(self):
+        async def search(prompt, tools, options):
+            result = await tools["resolve_revision"]({"alias": "unknown"})
+            self.assertTrue(result["is_error"])
+            self.assertIn("api", result["content"][0]["text"])
 
-        with patch(
-            "app.agents.devops.v2.agent.get_config",
-            return_value=SimpleNamespace(codebase={"api": config}),
-        ):
-            _, content = await agent.handle_user_query(
-                "chat", "user", "接口在哪实现？", progress
-            )
+        await self.chat("unknown 项目的入口？", search)
 
-        self.assertEqual(content, "answer")
-        self.answer.assert_awaited_once_with("接口在哪实现？", config)
+    async def test_failure_requires_skill_and_binds_requested_number(self):
+        self.client.get_failed_build_info.return_value = json.dumps({
+            "build_number": 42, "project_path": str(self.repo), "build_errors": "compile error",
+        })
 
-    async def test_code_question_without_alias_asks_for_project(self):
-        configs = {"api": _config("api"), "web": _config("web")}
-        agent = self._agent(DevopsRouterDecision(intent="code_qa"))
-        progress = MagicMock()
+        async def diagnose(prompt, tools, options):
+            self.assertEqual(options.skills, [REPORT_SKILL])
+            self.assertIn(REPORT_SKILL, options.system_prompt)
+            self.assertNotIn("## 🚨 Jenkins构建信息", options.system_prompt)
+            root = Path(options.plugins[0]["path"])
+            self.assertEqual(json.loads((root / ".claude-plugin/plugin.json").read_text())["name"], "devops")
+            self.assertTrue((root / "skills/jenkins-failure-report/SKILL.md").is_file())
+            args = {"job": "test:api-job", "build_number": 42}
+            self.assertTrue((await tools["get_failed_build"](args))["is_error"])
+            self.pool.get_jenkins_client.assert_not_called()
+            hook = options.hooks["PostToolUse"][0].hooks[0]
+            await hook({"tool_input": {"skill": REPORT_SKILL}}, "id", {})
+            self.assertTrue((await tools["trigger_build"]({"job": args["job"]}))["is_error"])
+            data = await tools["get_failed_build"](args)
+            self.assertIn("compile error", data["content"][0]["text"])
+            self.assertNotIn(str(self.repo), data["content"][0]["text"])
 
-        with patch(
-            "app.agents.devops.v2.agent.get_config",
-            return_value=SimpleNamespace(codebase=configs),
-        ):
-            _, content = await agent.handle_user_query(
-                "chat", "user", "接口在哪实现？", progress
-            )
+        result = await self.chat("test:api-job #42 打包失败", diagnose)
+        self.assertEqual((result.report_type, result.alias), ("troubleshoot", "test:api-job"))
+        self.client.get_failed_build_info.assert_called_once_with(42)
+        self.client.get_latest_failed_build_info.assert_not_called()
+        self.client.trigger_jenkins_build.assert_not_called()
 
-        self.assertIn("api", content)
-        self.assertIn("web", content)
-        self.answer.assert_not_awaited()
+    async def test_image_can_diagnose_latest_failure_but_cannot_submit(self):
+        self.client.get_latest_failed_build_info.return_value = "当前没有失败构建记录"
 
-    async def test_code_question_with_unknown_alias_lists_projects(self):
-        configs = {"api": _config("api"), "web": _config("web")}
-        agent = self._agent(DevopsRouterDecision(intent="code_qa", alias="unknown"))
-        progress = MagicMock()
+        async def diagnose(prompt, tools, options):
+            self.assertNotIn("trigger_build", tools)
+            message = await anext(prompt)
+            self.assertEqual(message["message"]["content"][1]["source"]["media_type"], "image/png")
+            await options.hooks["PostToolUse"][0].hooks[0]({"tool_input": {"skill": REPORT_SKILL}}, "id", {})
+            await tools["get_failed_build"]({"job": "test:api-job"})
 
-        with patch(
-            "app.agents.devops.v2.agent.get_config",
-            return_value=SimpleNamespace(codebase=configs),
-        ):
-            _, content = await agent.handle_user_query(
-                "chat", "user", "接口在哪实现？", progress
-            )
+        result = await self.chat(b"\x89PNG\r\n\x1a\n", diagnose)
+        self.assertEqual(result.report_content, "当前没有失败构建记录")
+        self.client.get_latest_failed_build_info.assert_called_once_with()
 
-        self.assertIn("unknown", content)
-        self.assertIn("api", content)
-        self.assertIn("web", content)
-        self.answer.assert_not_awaited()
+    async def test_package_uses_jenkins_result_and_submits_once(self):
+        self.client.trigger_jenkins_build.return_value = "触发 Jenkins 打包失败: 正在执行"
+
+        async def submit(prompt, tools, options):
+            trigger = tools["trigger_build"]
+            self.assertTrue((await trigger({"job": "api-job"}))["is_error"])
+            self.pool.get_jenkins_client.assert_not_called()
+            await trigger({"job": "test:api-job"})
+            self.assertTrue((await trigger({"job": "test:api-job"}))["is_error"])
+
+        result = await self.chat("请打包 test:api-job", submit)
+        self.assertEqual(result.report_type, "package")
+        self.assertEqual(result.report_content, self.client.trigger_jenkins_build.return_value)
+        self.client.trigger_jenkins_build.assert_called_once_with()
+
+    async def test_model_error_after_submission_preserves_queue_receipt(self):
+        self.client.trigger_jenkins_build.return_value = "已触发 Jenkins 打包任务，队列 ID：123"
+
+        async def submit(prompt, tools, options):
+            await tools["trigger_build"]({"job": "test:api-job"})
+            raise RuntimeError("model unavailable")
+
+        result = await self.chat("请打包 test:api-job", submit)
+        self.assertEqual(result.report_content, self.client.trigger_jenkins_build.return_value)
+        self.client.trigger_jenkins_build.assert_called_once_with()

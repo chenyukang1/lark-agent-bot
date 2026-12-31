@@ -2,9 +2,7 @@ import asyncio
 import json
 import logging
 import threading
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Literal
 
 import lark_oapi as lark
 from lark_oapi.api.im.v1 import (
@@ -18,7 +16,6 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 )
 
 from app.agents import devopsAgentV2
-from app.agents.devops.router import DevopsRouterDecision
 from app.agents.devops.v2.agent import AgentOutput
 from app.lark.model import (
     SendAlarmCardPayload,
@@ -34,15 +31,6 @@ from . import get_lark_client
 
 logger = logging.getLogger(__name__)
 card_states = {}
-
-
-@dataclass
-class AgentOutputResult:
-    open_id: str | None
-    decision: DevopsRouterDecision
-    notify_content: str | None
-    report_content: str
-    status: Literal["success", "failed"]
 
 
 class P2ImMessageReceiveV1Handler:
@@ -411,52 +399,41 @@ def handle_agent_output(
     *,
     source_build_number: int | None = None,
 ) -> None:
-    output_result = parse_agent_output(agent_output)
+    failed = agent_output.report_type == "package" and agent_output.report_content.startswith("触发 Jenkins 打包失败")
     lark_client = get_lark_client()
 
     update_alarm_card_payload = UpdateAlarmCardPayload(
         message_id=card_message_id,
-        report_type=output_result.decision.intent,
-        report_content=output_result.report_content,
-        status=output_result.status,
+        report_type=agent_output.report_type,
+        report_content=agent_output.report_content,
+        status="failed" if failed else "success",
     )
     lark_client.update_alarm_card(update_alarm_card_payload)
 
-    if output_result.notify_content:
+    if agent_output.open_id:
         lark_client.send_message(
             SendMessagePayload(
                 receive_id_type=receive_id_type,
                 receive_id=receive_id,
                 msg_type="text",
-                content=output_result.notify_content,
+                content=_mention_notification(f'<at user_id="{agent_output.open_id}"></at>'),
             ),
         )
 
-    if output_result.open_id:
         alarm_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
         send_rebuild_card_payload = SendRebuildCardPayload(
-            open_id=output_result.open_id,
-            report_content=output_result.report_content,
+            open_id=agent_output.open_id,
+            report_content=agent_output.report_content,
             alarm_time=alarm_time,
         )
         response = lark_client.send_rebuild_card(send_rebuild_card_payload)
         if response.data and response.data.message_id:
             card_states[response.data.message_id] = {
-                "report_content": output_result.report_content,
-                "alias": output_result.decision.alias,
+                "report_content": agent_output.report_content,
+                "alias": agent_output.alias,
                 "alarm_time": alarm_time,
                 "source_build_number": source_build_number,
             }
-
-
-def parse_agent_output(
-    agent_output: AgentOutput,
-) -> AgentOutputResult:
-    decision, content = agent_output[:2]
-    open_id = agent_output[2] if len(agent_output) == 3 else None
-    notification = _mention_notification(f'<at user_id="{open_id}"></at>') if open_id else None
-    failed = decision.intent == "package" and content.startswith("触发 Jenkins 打包失败")
-    return AgentOutputResult(open_id, decision, notification, content, "failed" if failed else "success")
 
 
 def _mention_notification(feishu_at_tag: str) -> str:
