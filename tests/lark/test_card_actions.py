@@ -201,13 +201,14 @@ class CardActionTest(unittest.IsolatedAsyncioTestCase):
 
 class RebuildCardUpdateTest(unittest.TestCase):
     def test_package_rejection_has_failed_status(self):
-        decision = handlers.DevopsRouterDecision(intent="package", alias="stage")
+        client = self.enterContext(patch.object(handlers, "get_lark_client")).return_value
         for content, expected in (
             ("触发 Jenkins 打包失败: 构建 #42 正在执行", "failed"),
             ("已触发 Jenkins 打包任务【stage】", "success"),
         ):
             with self.subTest(content=content):
-                result = handlers.parse_agent_output((decision, content))
+                handlers.handle_agent_output("om_card", "chat_id", "chat", handlers.AgentOutput("package", content, "stage"))
+                result = client.update_alarm_card.call_args.args[0]
                 self.assertEqual(result.status, expected)
                 self.assertEqual(result.report_content, content)
 

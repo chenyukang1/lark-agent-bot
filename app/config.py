@@ -189,18 +189,6 @@ def _expand_environment(value: object, location: tuple[str, ...] = ()) -> object
     return value
 
 
-def get_semantics_hit_rule_prompt() -> str:
-    config = get_config()
-    rules = [
-        f"如果用户输入 {project.semantics_hit_rule}，则输出 {project.name}"
-        for project in config.project
-    ]
-    rules.append("对于打包或构建排查，用户明确指定环境和项目或任务时，输出对应的环境:任务名。未指定环境时不要猜测。")
-    rules.extend(f"{job.project}，环境 {job.env}，分支 {job.git_branch}：{job.key}" for job in config.jenkins_job)
-    rules.append("如果用户输入不命中任何语义命中规则，则输出空字符串")
-    return "\n".join(rules)
-
-
 def get_codebase_config(job_name: str) -> CodebaseConfig:
     config = get_config()
     return config.job_project(config.resolve_job(job_name))

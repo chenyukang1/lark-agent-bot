@@ -70,10 +70,10 @@ class ResolveGitHubAuthorTest(unittest.TestCase):
             lookup = get_client.return_value.get_open_id_by_user_id
             lookup.return_value = "ou_from_user_id"
 
-            self.assertEqual(users.resolve_commit_open_id("org/repo", "a" * 40), "ou_from_user_id")
-            self.assertEqual(users.resolve_commit_open_id("org/repo", "b" * 40), "ou_another_user")
-            self.assertEqual(users.resolve_commit_open_id("org/repo", "c" * 40), "")
-            self.assertEqual(users.resolve_commit_open_id("org/repo", "d" * 40), "")
+            self.assertEqual(users.resolve_open_id("org/repo", "a" * 40), "ou_from_user_id")
+            self.assertEqual(users.resolve_open_id("org/repo", "b" * 40), "ou_another_user")
+            self.assertEqual(users.resolve_open_id("org/repo", "c" * 40), "")
+            self.assertEqual(users.resolve_open_id("org/repo", "d" * 40), "")
             lookup.assert_called_once_with("your_user_id")
 
 

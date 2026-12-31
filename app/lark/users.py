@@ -1,13 +1,7 @@
-import logging
-import os
-
-from github import Auth, Github, GithubException
-
 from app.config import get_config
+from app.tools.github import get_commit_author_id
 
 from . import get_lark_client
-
-logger = logging.getLogger(__name__)
 
 
 def resolve_open_id(repository: str, commit_sha: str) -> str:
@@ -22,17 +16,3 @@ def resolve_open_id(repository: str, commit_sha: str) -> str:
     if not feishu_id or feishu_id.startswith("ou_"):
         return feishu_id
     return get_lark_client().get_open_id_by_user_id(feishu_id)
-
-
-def get_commit_author_id(repository: str, commit_sha: str) -> int | None:
-    token = os.getenv("GITHUB_TOKEN")
-    auth = Auth.Token(token) if token else None
-
-    try:
-        with Github(auth=auth, timeout=5) as client:
-            repo = client.get_repo(repository, lazy=True)
-            commit = repo.get_commit(commit_sha)
-            return commit.author.id if commit.author else None
-    except GithubException:
-        logger.error("GitHub 提交作者查询失败: repo=%s", repository)
-        return None
